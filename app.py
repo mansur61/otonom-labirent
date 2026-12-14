@@ -626,27 +626,30 @@ def fuzzy_live(e,k):
     state['index']=min(state['index'],len(path)-1)
     def duration(i): return 1/rows[i][2] if rows[i][2]>0 else float('inf')
     def calculations(d):
-        w=local_memberships(d); v,x,agg=local_mamdani(d)
-        st.markdown('**Sugeno — ağırlıklı ortalama**')
-        st.write(f'({w[0]:.2f} × {speeds[0]:.2f} + {w[1]:.2f} × {speeds[1]:.2f} + {w[2]:.2f} × {speeds[2]:.2f}) / {sum(w):.2f} = **{local_sugeno(d):.3f} m/s**')
-        st.caption('Yukarıdaki ayarlanabilir hızlar bizim belirlediğimiz referans hızlardır. Robot bunları öğrenmez; Lidar mesafesinden hesapladığı üyeliklerle ağırlıklı ortalama alarak anlık hızını belirler.')
+        w=local_memberships(d)
         st.write(f'**Üyeliklerin kaynağı:** d = {d:.2f} m; tam üyelik noktaları {near:.2f}, {mid:.2f}, {far:.2f} m. Doğrusal geçişle yakın = {w[0]:.2f}, orta = {w[1]:.2f}, uzak = {w[2]:.2f} hesaplanır.')
         if d<=.5: st.info('Bu hesaplar hız önerisidir. Güvenlik kuralı nedeniyle uygulanan hız 0 m/s olur.')
-        st.markdown('**Mamdani — alanın ağırlık merkezi**')
-        sets=np.maximum(0,1-np.abs(x[None,:]-speeds[:,None])/.4)
-        fig,ax=plt.subplots(figsize=(6,2.3))
-        for j,(label,color) in enumerate(zip(['Yakın','Orta','Uzak'],['firebrick','darkorange','seagreen'])):
-            ax.plot(x,sets[j],color=color,alpha=.5,ls='--',label=label); ax.plot(x,np.minimum(w[j],sets[j]),color=color,lw=1.5)
-        ax.fill_between(x,agg,color='royalblue',alpha=.2); ax.axvline(v,color='royalblue',lw=2,label=f'Merkez {v:.3f}'); ax.set(xlabel='Hız (m/s)',ylabel='Üyelik',ylim=(0,1.05)); ax.legend(fontsize=7,ncol=2); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
-        st.write(f'Birleşik üyelik alanı: Σ(v × μ) / Σμ = {float(x@agg):.3f} / {float(agg.sum()):.3f} = **{v:.3f} m/s**')
-        st.write('**Mamdani nasıl hesaplıyor?** Her hız kümesi ilgili üyelik değeriyle kesilir. Aynı hız noktasında en büyük üyelik alınır. Birleşik alanın ağırlık merkezi robotun hız önerisidir.')
-        st.caption('Kesikli çizgiler başlangıç hız kümeleri, düz renkli çizgiler kesilmiş kümeler, mavi alan birleşik üyelik, dikey mavi çizgi hesaplanan hızdır. Yatay eksen hız (m/s), dikey eksen üyelik derecesidir (0–1).')
-        st.markdown('**Sayısal hesaplama çözünürlüğü**')
-        count=len(x); spacing=float(x[1]-x[0])
-        c1,c2,c3=st.columns(3)
-        c1.metric('Hız aralığı',f'{x[0]:g}–{x[-1]:g} m/s'); c2.metric('Örnek nokta sayısı',str(count)); c3.metric('Noktalar arası fark',f'{spacing:.3f} m/s')
-        st.write(f'0 ile 1 m/s arasındaki hız ekseni {count} noktaya ayrılır (uçlar dahil). Örneğin 0,000; 0,001; 0,002; …; 1,000 m/s. Her noktada birleşik üyelik hesaplanır. Σ(v × μ) hız ile üyeliğin çarpımlarının toplamı, Σμ ise üyeliklerin toplamıdır. Bu iki toplamın oranı hız önerisini verir.')
-        st.caption('1001 bir kural, eğitim turu veya sensör ölçümü sayısı değildir. Hesaplama çözünürlüğünü biz seçtik; daha sık örnekleme ağırlık merkezi yaklaşımını genellikle iyileştirir. Robot bu değeri öğrenmez.')
+        if method=='Sugeno':
+            st.markdown('**Sugeno — ağırlıklı ortalama**')
+            st.write(f'({w[0]:.2f} × {speeds[0]:.2f} + {w[1]:.2f} × {speeds[1]:.2f} + {w[2]:.2f} × {speeds[2]:.2f}) / {sum(w):.2f} = **{local_sugeno(d):.3f} m/s**')
+            st.caption('Yukarıdaki ayarlanabilir hızlar bizim belirlediğimiz referans hızlardır. Robot bunları öğrenmez; Lidar mesafesinden hesapladığı üyeliklerle ağırlıklı ortalama alarak anlık hızını belirler.')
+        else:
+            v,x,agg=local_mamdani(d)
+            st.markdown('**Mamdani — alanın ağırlık merkezi**')
+            sets=np.maximum(0,1-np.abs(x[None,:]-speeds[:,None])/.4)
+            fig,ax=plt.subplots(figsize=(6,2.3))
+            for j,(label,color) in enumerate(zip(['Yakın','Orta','Uzak'],['firebrick','darkorange','seagreen'])):
+                ax.plot(x,sets[j],color=color,alpha=.5,ls='--',label=label); ax.plot(x,np.minimum(w[j],sets[j]),color=color,lw=1.5)
+            ax.fill_between(x,agg,color='royalblue',alpha=.2); ax.axvline(v,color='royalblue',lw=2,label=f'Merkez {v:.3f}'); ax.set(xlabel='Hız (m/s)',ylabel='Üyelik',ylim=(0,1.05)); ax.legend(fontsize=7,ncol=2); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
+            st.write(f'Birleşik üyelik alanı: Σ(v × μ) / Σμ = {float(x@agg):.3f} / {float(agg.sum()):.3f} = **{v:.3f} m/s**')
+            st.write('**Mamdani nasıl hesaplıyor?** Her hız kümesi ilgili üyelik değeriyle kesilir. Aynı hız noktasında en büyük üyelik alınır. Birleşik alanın ağırlık merkezi robotun hız önerisidir.')
+            st.caption('Kesikli çizgiler başlangıç hız kümeleri, düz renkli çizgiler kesilmiş kümeler, mavi alan birleşik üyelik, dikey mavi çizgi hesaplanan hızdır. Yatay eksen hız (m/s), dikey eksen üyelik derecesidir (0–1).')
+            st.markdown('**Sayısal hesaplama çözünürlüğü**')
+            count=len(x); spacing=float(x[1]-x[0])
+            c1,c2,c3=st.columns(3)
+            c1.metric('Hız aralığı',f'{x[0]:g}–{x[-1]:g} m/s'); c2.metric('Örnek nokta sayısı',str(count)); c3.metric('Noktalar arası fark',f'{spacing:.3f} m/s')
+            st.write(f'0 ile 1 m/s arasındaki hız ekseni {count} noktaya ayrılır (uçlar dahil). Örneğin 0,000; 0,001; 0,002; …; 1,000 m/s. Her noktada birleşik üyelik hesaplanır. Σ(v × μ) hız ile üyeliğin çarpımlarının toplamı, Σμ ise üyeliklerin toplamıdır. Bu iki toplamın oranı hız önerisini verir.')
+            st.caption('1001 bir kural, eğitim turu veya sensör ölçümü sayısı değildir. Hesaplama çözünürlüğünü biz seçtik; daha sık örnekleme ağırlık merkezi yaklaşımını genellikle iyileştirir. Robot bu değeri öğrenmez.')
     def show(i):
         e.position=path[i]; fig,ax=plt.subplots(figsize=(6,4.5)); ax.imshow((np.array(e.maze)==1).astype(int),cmap='Greys',vmin=0,vmax=1)
         p=np.array(path); ax.plot(p[:,1],p[:,0],':',color='royalblue',alpha=.4,label='Planlanan rota'); ax.plot(p[:i+1,1],p[:i+1,0],color='royalblue',lw=3,label='İzlenen yol'); r,c=path[i]; ax.scatter(c,r,s=130,color='royalblue',edgecolors='white',zorder=5); ax.scatter(e.goal[1],e.goal[0],s=150,marker='s',facecolors='none',edgecolors='green',lw=2)
@@ -659,7 +662,8 @@ def fuzzy_live(e,k):
         a,d,speed=rows[i]; w=local_memberships(d); c1,c2,c3=st.columns(3); c1.metric('Lidar mesafesi',f'{d:.2f} m'); c2.metric('Uygulanan hız',f'{speed:.3f} m/s'); c3.metric('1 m hareket süresi',f'{1/speed:.2f} s' if speed else 'Durdu')
         for label,value in zip(['Yakın','Orta','Uzak'],w): st.progress(float(value),text=f'{label}: {value:.2f}')
         if not speed: st.warning('Güvenlik duruşu: mesafe 0,5 m veya altında.')
-        with st.expander('Bu adımın Sugeno ve Mamdani hesabı',expanded=True): calculations(d)
+        st.markdown(f'### Bu adımın {method} hesabı ve çalışma mantığı')
+        calculations(d)
     def player():
         i=state['index']; c1,c2,c3,c4=st.columns(4)
         if c1.button('▶ Başlat / Devam',key=k+'fstart',disabled=state['running'] or i==len(rows)): state.update(running=True,next_at=time.monotonic()+duration(i))
@@ -676,9 +680,6 @@ def fuzzy_live(e,k):
     fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
     if fragment: fragment(run_every=.25)(player)()
     else: state['running']=False; st.caption('Otomatik oynatma için Streamlit 1.37+ gerekir.'); player()
-    with st.expander('Bağımsız hesap örneği — mesafeyi değiştir'):
-        st.caption('Aynı algoritmalar çalışır; burada mesafeyi kullanıcı seçer ve robot hareket etmez. Labirentte ise mesafeyi Lidar belirler ve seçilen yöntem hareket süresini hesaplar.')
-        d=st.slider('Örnek Lidar mesafesi (m)',.5,4.,2.,.1,key=k+'fexample'); calculations(d)
     st.caption('Hız, hücreler arasındaki bekleme süresini belirler. Fiziksel motor modeli yoktur; güvenlik kuralı 0,5 m ve altında durdurur.')
 
 PROGRESS = [
@@ -714,7 +715,7 @@ TEACHER_EXPLANATIONS = [
     'A* her seferinde haritadan rota hesaplıyordu. Q-Learning ise hedefe +100, engele −10, normal harekete −1 ödül vererek yön değerlerini öğreniyor. Her episode başında konum sıfırlanıyor ama Q tablosu korunuyor. Eğitim sonrası robot en yüksek Q değerli yönü kendisi seçiyor; testte tablo değişmiyor.',
     'Önceki deneylerde ortam bilgisi hatasızdı. Gauss ile Lidar mesafesine yapay hata ekliyoruz; Bayes ile aynı Lidar ölçümünün uyarısının ardından engel olasılığını güncelliyoruz. Robot A* rotasında otomatik ilerliyor fakat bu ölçümler rotayı veya Q tablosunu değiştirmiyor.',
     'Önceki hafta ölçüm belirsizliğini inceledik. Şimdi hareket tahmini ile gürültülü konum ölçümünü Kalman filtresinde birleştiriyoruz. Gerçek, ham ve kestirilen konumu karşılaştırıp RMSE ile hatayı ölçüyoruz. Bu ayrı deneyde kestirim henüz rota kararına geri beslenmiyor.',
-    'Önceki haftalarda rota üzerinde hız kararı yoktu. Şimdi Lidar mesafesinin yakın, orta ve uzak üyeliklerinden Sugeno veya Mamdani ile hız üretiyoruz. A* yönü, bulanık mantık animasyon hızını belirliyor. Bu yeni bir öğrenme değil, kurala dayalı otomatik kontroldür.',
+    'Önceki haftalarda rota üzerinde hız kararı yoktu. Şimdi Lidar mesafesinin yakın, orta ve uzak üyeliklerinden seçilen yöntemle hız üretiyoruz. A* yönü, bulanık mantık animasyon hızını belirliyor. Bu yeni bir öğrenme değil, kurala dayalı otomatik kontroldür.',
     'Robotun öğrendiği politikanın ortam değişince işe yarayıp yaramadığını test ediyoruz. Yeni duvar ekleyip eski Q tablosunu değiştirmeden deniyoruz; sonra yeniden eğitim başlatıp sonucu karşılaştırıyoruz. Robot yönleri kendi seçiyor fakat yeniden eğitimi kullanıcı başlatıyor. Adaptasyonu başarı ve deneme sayısıyla ölçüyoruz.'
 ]
 
@@ -727,7 +728,7 @@ WEEK_SUMMARY = [
     ('Ödül ve ceza deneyimlerinden kendi hareket politikasını öğrenme.', 'Q-Learning konum ve yön değerlerini günceller: hedef +100, engel −10, normal hareket −1. Her episode konumu sıfırlar, Q tablosunu korur.', 'A* ve Dijkstra hazır haritadan planlar; Q-Learning deneyimlerden öğrenir. Testte en yüksek Q değerli yön seçilir.', 'Gerçek öğrenme bu hafta başlar. Eğitim sonrası testte Q sabittir; Lidar ölçümleri Q durumuna dahil değildir.'),
     ('Hatalı sensör ölçümlerini ve engel uyarısının güvenilirliğini değerlendirme.', 'Gauss Lidar mesafesine yapay hata ekler; Bayes aynı Lidar ölçümünden üretilen uyarıyla engel olasılığını günceller.', 'İdeal sensör hatasızdır; gerçekçi belirsizliği incelemek için bu iki farklı yöntem kullanılır.', 'A* rotasında ayrı deney yapılır. Gauss hatayı düzeltmez; Bayes rotayı veya Q tablosunu değiştirmez.'),
     ('Gürültülü konum ölçümünden daha güvenilir konum kestirimi üretmeye çalışma.', 'Kalman hareket tahmini ile ölçümü birleştirir. Gerçek, ham ve kestirilen konum RMSE ile karşılaştırılır.', 'Doğrusal deney modeli için Kalman yeterli; EKF doğrusal olmayan modeller, SLAM bilinmeyen harita ve konum içindir.', 'Önceki hafta hata incelendi; şimdi konum hatası azaltılmaya çalışılır. Kestirim henüz rota kararına geri beslenmez.'),
-    ('Engel mesafesine göre otomatik hız ayarlama.', 'Lidar mesafesi yakın, orta, uzak üyeliklerine çevrilir. Sugeno ağırlıklı ortalama, Mamdani birleşik alanın ağırlık merkezi ile hız üretir.', 'Keskin eşik yerine kademeli hız seçilir; güvenlik duruşu ayrı uygulanır.', 'A* yönü, bulanık mantık animasyon hızını belirler. Bu kurala dayalı kontroldür; yeni öğrenme veya fiziksel motor kontrolü değildir.'),
+    ('Engel mesafesine göre otomatik hız ayarlama.', 'Lidar mesafesi yakın, orta, uzak üyeliklerine çevrilir. Seçilen yöntem bu üyeliklerden anlık hız üretir; hesaplama aşağıda gösterilir.', 'Keskin eşik yerine kademeli hız seçilir; güvenlik duruşu ayrı uygulanır.', 'A* yönü, bulanık mantık animasyon hızını belirler. Bu kurala dayalı kontroldür; yeni öğrenme veya fiziksel motor kontrolü değildir.'),
     ('Öğrenilen politikanın değişen ortamda başarısını ve yeniden eğitimle uyumunu sınama.', 'Yeni duvar eklenir; eski Q politikası sabitken test edilir, ardından yeniden eğitim ve yeni test yapılır. Başarı, deneme ve süre karşılaştırılır.', 'Tek deneme yerine farklı seed ve medyan süre kullanılır; eğitim süresi ile rota süresi ayrılır.', 'Robot yönleri kendi seçer; yeniden eğitimi kullanıcı başlatır. Adaptasyon ölçülür, garanti edilmez.')
 ]
 
