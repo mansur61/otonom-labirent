@@ -432,6 +432,9 @@ def bayes_live(e,k):
     c1,c2=st.columns(2)
     sigma=c1.slider('Lidar hata düzeyi σ (m)',0.,1.,.2,key=k+'live_sigma')
     p=c2.slider('Önsel engel olasılığı',.01,.99,.30,key=k+'live_prior',help='Ölçüm gelmeden önce komşu hücrede engel olma tahmini.')
+    c1.caption('σ ölçüm hatasının standart sapmasıdır. 0 m: hatasız ölçüm. Artarsa ölçüm belirsizliği artar; her ölçümün hatası σ kadar olmak zorunda değildir.')
+    c2.caption(f'Önsel: %{100*p:.1f}. Henüz sensör uyarısını görmeden kabul ettiğimiz engel olasılığıdır. Sonsal ise uyarıdan sonra Bayes ile hesaplanır.')
+    st.caption('Robotu duraklatıp bu iki ayarı değiştirerek aynı konumda sonuçları karşılaştırabilirsin. Her yönde aynı başlangıç önseli kullanılır.')
     # Calibration model: adjacent wall at .5 m, nearest open case at 1.5 m.
     def alarm_probability(distance):
         return float(distance<=1.) if sigma==0 else .5*(1+math.erf((1.-distance)/(sigma*math.sqrt(2))))
@@ -447,7 +450,7 @@ def bayes_live(e,k):
         for j,direction in enumerate(directions):
             truth=readings[direction]; blocked=truth<=.5; raw=truth+errors[i,j]; alarm=bool(raw<=1.)
             a,b=(d,f) if alarm else (1-d,1-f); den=p*a+(1-p)*b; post=p*a/den if den else None
-            measurements.append({'Yön':DIR_TR[direction],'Gerçek mesafe':round(truth,3),'Ham ölçüm':round(raw,3),'Gerçek engel':bool(blocked),'Uyarı':alarm,'Sonuç':('Doğru uyarı' if blocked else 'Yanlış uyarı') if alarm else ('Kaçırılan engel' if blocked else 'Doğru açık'),'Posterior (%)':round(100*post,2) if post is not None else None})
+            measurements.append({'Yön':DIR_TR[direction],'Gerçek mesafe':round(truth,3),'Ham ölçüm':round(raw,3),'Gerçek engel':bool(blocked),'Uyarı':alarm,'Sonuç':('Doğru uyarı' if blocked else 'Yanlış uyarı') if alarm else ('Kaçırılan engel' if blocked else 'Doğru açık'),'Önsel (%)':round(100*p,2),'Sonsal (%)':round(100*post,2) if post is not None else None})
         rows.append(measurements)
     def show(i,slot,info):
         e.position=path[i]; r,c=e.position; readings=VirtualLidar(e).read()
@@ -466,6 +469,17 @@ def bayes_live(e,k):
             st.markdown(f'**Adım {i} / {len(path)-1} · Konum {path[i]}**')
             st.markdown(f'Her yön için önsel: **%{100*p:.1f}**')
             st.dataframe(rows[i],width='stretch',hide_index=True)
+            st.markdown('**Bu konumda önsel → sonsal**')
+            for item in rows[i]:
+                posterior=item['Sonsal (%)']
+                alarm=item['Uyarı']; a,b=(d,f) if alarm else (1-d,1-f)
+                evidence='Uyarı var' if alarm else 'Uyarı yok'
+                if posterior is None:
+                    st.write(f"{item['Yön']}: {evidence}; bu gözlem modelde mümkün değil, sonsal tanımsız.")
+                    continue
+                change='arttı' if posterior>100*p+.005 else 'azaldı' if posterior<100*p-.005 else 'değişmedi'
+                st.markdown(f"**{item['Yön']} — {evidence}:** %{100*p:.2f} → %{posterior:.2f} (olasılık {change})")
+                st.caption(f'Bayes: ({p:.4f} × {a:.4f}) / ({p:.4f} × {a:.4f} + {1-p:.4f} × {b:.4f}) = %{posterior:.2f}. İlk çarpan engel önseli, ikinci çarpan gözlemin engel varken olasılığıdır; payda gözlemin toplam olasılığıdır.')
             st.markdown('**JSON ölçüm ayrıntıları**')
             st.json({'Adım':i,'Konum':str(path[i]),'Önsel (%)':round(100*p,2),'Ölçümler':rows[i]},expanded=True)
             st.caption('Her yönün uyarısı ve posterior olasılığı bağımsız hesaplanır. Ham ölçüm 1 m veya altındaysa uyarı oluşur. Negatif ölçüm yalnızca çizimde sıfıra kırpılır.')
@@ -474,6 +488,10 @@ def bayes_live(e,k):
         st.session_state[state_key]={'index':0,'running':False,'next_at':0.}
     state=st.session_state[state_key]
     state['index']=min(state['index'],len(path)-1)
+    settings=(sigma,p)
+    if state.get('settings') != settings:
+        state['running']=False
+        state['settings']=settings
     interval=st.slider('Hareket süresi (saniye / adım)',.5,3.,1.,.5,key=k+'bayes_interval')
     fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
     # Controls and display slots live outside the timed fragment.
