@@ -1,5 +1,8 @@
-cd ~/Desktop/otonom-labirent
+# Labirent uygulamasını çalıştırma
 
-source .venv/bin/activate
+```sh
+cd ~/Desktop/otonom-labirent-kodlar
+./.venv/bin/python -m streamlit run app.py
+```
 
-python3 -m streamlit run app.py
+Uygulamayı durdurmak için terminalde `Ctrl+C` tuşlarına basın.

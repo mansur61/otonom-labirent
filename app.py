@@ -23,894 +23,111 @@ from fuzzy import memberships, sugeno, mamdani, safe_speed
 st.set_page_config(page_title="Otonom Zeki Sistemler", layout="wide")
 
 def full_project():
-    # ==========================================
-    # 2. SESSION STATE
-    # ==========================================
-
-    defaults = {
-        "steps": 0,
-        "collisions": 0,
-        "message": "Hareket bekleniyor",
-        "path": [],
-        "travelled_path": []
-    }
-
-    for key, value in defaults.items():
-        if key not in st.session_state:
-            st.session_state[key] = value
-
-    if "env" not in st.session_state:
-        st.session_state.env = MazeEnvironment()
-
-    env = st.session_state.env
-
-    sensor = VirtualSensor(env)
-    lidar = VirtualLidar(env)
-    planners = {
-        "Dijkstra": Dijkstra(env),
-        "A*": AStar(env)
-    }
-    if "qlearner" not in st.session_state:
-        st.session_state.qlearner = QLearning(env)
-    qlearner = st.session_state.qlearner
-    qlearner.env = env
-    agent = MazeAgent(env)
-
-    directions = {
-        "up": "Yukarı",
-        "down": "Aşağı",
-        "left": "Sol",
-        "right": "Sağ"
-    }
-
-
-    # ==========================================
-    # 3. MANUEL HAREKET VE SIFIRLAMA
-    # ==========================================
-
-    def move(action):
-
-        if env.is_goal():
-            return
-
-        st.session_state.path = []
-
-        if env.move(action):
-
-            st.session_state.steps += 1
-            st.session_state.message = "Hareket başarılı"
-
-        else:
-
-            st.session_state.collisions += 1
-            st.session_state.message = "Engel algılandı"
-
-        st.session_state.travelled_path = []
-
-
+    import math
+    st.header('Bütünleşik robot simülasyonu')
+    st.caption('Tek labirent: rota, öğrenme, sensör ölçümü, engel olasılığı, konum kestirimi ve hız kontrolü.')
+    k='integrated_'
+    e=st.session_state.setdefault(k+'env',MazeEnvironment())
+    s=st.session_state.setdefault(k+'state',dict(running=False,next_at=0.,path=[],history=[],attempts=0,collisions=0,elapsed=0.,status='Hazır'))
+    mode=st.radio('Robotun karar verme yöntemi',['Rota planlama — Harita tabanlı','Pekiştirmeli öğrenme — Deneyim tabanlı'],index=1,key=k+'mode')
+    learning=mode.startswith('Pekiştirmeli')
+    c1,c2,c3=st.columns(3)
+    if learning:
+        algorithm='Q-Learning'
+        c1.markdown('**Q-Learning**')
+        c1.caption('Ödül ve cezalardan hareket politikası öğrenilir. Testte Q tablosu sabittir.')
+        episodes=c1.number_input('Eğitim turu (episode)',100,10000,1000,100,key=k+'episodes',help='Her tur başlangıçtan hedefe ulaşma denemesidir; en fazla 200 hareket.')
+    else:
+        algorithm=c1.selectbox('Rota planlama algoritması',['A*','Dijkstra'],key=k+'planner',help='Bilinen haritadan rota hesaplanır; eğitim ve Q tablosu gerekmez.')
+        c1.caption('Harita değişirse rota yeniden hesaplanır. Eğitim yapılmaz.')
+    sigma=c2.slider('Lidar gürültüsü σ (m)',0.,1.,.2,key=k+'sigma',help='Gauss ile mesafe ölçümüne eklenen hatanın standart sapması.')
+    prior=c2.slider('Önsel engel olasılığı',.01,.99,.30,key=k+'prior',help='Sensör okunmadan önceki engel tahmini; her adımda aynı önsel kullanılır.')
+    r=c3.slider('Konum ölçüm gürültüsü σ (m)',.1,2.,.5,key=k+'r',help='Yapay konum sensörünün hata düzeyi; Lidar mesafesinden ayrıdır.')
+    q=c3.slider('Hareket modeli belirsizliği σ (m)',.01,1.,.2,key=k+'q',help='Kalman hareket tahminine eklenen belirsizlik.')
+    method=c1.selectbox('Hız yöntemi',['Sugeno','Mamdani'],key=k+'method',help='Mesafeden hız üretir; referans hızlar 0,2 / 0,6 / 1 m/s.')
+    st.caption('Hücre: 1 m. Engel uyarı eşiği: 1 m. Güvenlik duruşu: gerçek ileri mesafe ≤ 0,5 m. Bayes ve Kalman izleme amaçlıdır; rota kararına geri beslenmez. Hız, ideal ileri Lidar mesafesinden hesaplanır.')
     def reset():
-
-        env.reset()
-
-        st.session_state.steps = 0
-        st.session_state.collisions = 0
-        st.session_state.path = []
-        st.session_state.travelled_path = []
-        st.session_state.message = "Sistem sıfırlandı"
-
-
-    # ==========================================
-    # 4. LABİRENT ÇİZİM FONKSİYONU
-    # ==========================================
-
-    def draw_maze():
-
-        fig, ax = plt.subplots(figsize=(6, 6))
-
-        matrix = (np.array(env.maze) == 1).astype(int)
-
-        ax.imshow(
-            matrix,
-            cmap="Greys",
-            vmin=0,
-            vmax=1
-        )
-
-        row, col = env.position
-        goal_row, goal_col = env.goal
-
-        # Hedef noktası
-        ax.scatter(
-            goal_col,
-            goal_row,
-            color="green",
-            marker="s",
-            s=500,
-            label="Hedef",
-            zorder=3
-        )
-
-        ax.text(
-            goal_col,
-            goal_row,
-            "G",
-            color="white",
-            ha="center",
-            va="center",
-            fontweight="bold",
-            zorder=4
-        )
-
-        # Planlanan rota
-        if st.session_state.path:
-
-            path_rows = [
-                p[0] for p in st.session_state.path
-            ]
-
-            path_cols = [
-                p[1] for p in st.session_state.path
-            ]
-
-            ax.plot(
-                path_cols,
-                path_rows,
-                color="dodgerblue",
-                linestyle="--",
-                linewidth=2.5,
-                label="Planlanan rota",
-                zorder=2
-            )
-
-        # Robotun gerçekten geçtiği yol
-        if st.session_state.travelled_path:
-
-            travelled_rows = [
-                p[0] for p in st.session_state.travelled_path
-            ]
-
-            travelled_cols = [
-                p[1] for p in st.session_state.travelled_path
-            ]
-
-            ax.plot(
-                travelled_cols,
-                travelled_rows,
-                color="blue",
-                linestyle="-",
-                linewidth=3,
-                label="Geçilen yol",
-                zorder=3
-            )
-
-        # Canlı Lidar ışınları
-        if show_lidar:
-
-            distances = lidar.read()
-
-            for action, distance in distances.items():
-
-                dr, dc = env.actions[action]
-
-                end_row = (
-                    row + dr * distance / lidar.cell_size
-                )
-
-                end_col = (
-                    col + dc * distance / lidar.cell_size
-                )
-
-                ax.plot(
-                    [col, end_col],
-                    [row, end_row],
-                    color="red",
-                    linestyle="--",
-                    linewidth=1.8,
-                    zorder=4
-                )
-
-                ax.scatter(
-                    end_col,
-                    end_row,
-                    color="red",
-                    s=25,
-                    zorder=4
-                )
-
-        # Robot
-        ax.scatter(
-            col,
-            row,
-            color="dodgerblue",
-            edgecolors="navy",
-            linewidths=2,
-            s=500,
-            label="Robot",
-            zorder=5
-        )
-
-        ax.text(
-            col,
-            row,
-            "R",
-            color="white",
-            fontsize=12,
-            fontweight="bold",
-            ha="center",
-            va="center",
-            zorder=6
-        )
-
-        # Koordinatlar
-        ax.set_xticks(range(env.cols))
-        ax.set_yticks(range(env.rows))
-
-        ax.set_xticks(
-            np.arange(-0.5, env.cols, 1),
-            minor=True
-        )
-
-        ax.set_yticks(
-            np.arange(-0.5, env.rows, 1),
-            minor=True
-        )
-
-        ax.grid(
-            which="minor",
-            color="gray",
-            linewidth=0.7
-        )
-
-        ax.set_xlim(-0.5, env.cols - 0.5)
-        ax.set_ylim(env.rows - 0.5, -0.5)
-
-        ax.tick_params(which="minor", length=0)
-
-        ax.set_xlabel("Sütun")
-        ax.set_ylabel("Satır")
-
-        ax.legend(
-            loc="upper center",
-            bbox_to_anchor=(0.5, -0.12),
-            ncol=2,
-            fontsize=8
-        )
-
-        fig.tight_layout()
-
-        # Aynı grafik alanını güncelle
-        maze_placeholder.pyplot(fig)
-
-        plt.close(fig)
-
-
-    # ==========================================
-    # 5. CANLI ROBOT BİLGİLERİ
-    # ==========================================
-
-    def update_robot_info():
-
-        position_placeholder.metric(
-            "Konum",
-            str(env.position)
-        )
-
-        steps_placeholder.metric(
-            "Adım Sayısı",
-            st.session_state.steps
-        )
-
-        collisions_placeholder.metric(
-            "Engel Denemesi",
-            st.session_state.collisions
-        )
-
-        if env.is_goal():
-
-            status_placeholder.success(
-                "Hedefe ulaşıldı!"
-            )
-
-        elif st.session_state.message == "Engel algılandı":
-
-            status_placeholder.error(
-                st.session_state.message
-            )
-
+        e.reset(); s.update(running=False,next_at=0.,path=[],history=[],attempts=0,collisions=0,elapsed=0.,status='Hazır',x=np.array(e.start,dtype=float),P=np.ones(2),travel=[e.start])
+    if 'travel' not in s or s.get('algorithm')!=algorithm:
+        reset(); s['algorithm']=algorithm
+    a,b,c=st.columns(3)
+    if learning and a.button('Q-Learning eğit / yeniden eğit',key=k+'train'):
+        learner=st.session_state.get(k+'learner') or QLearning(e); learner.env=e
+        with st.spinner('Q tablosu öğreniliyor…'): learner.train(int(episodes))
+        st.session_state[k+'learner']=learner; reset(); s['status']='Eğitim tamamlandı'
+    if b.button('Yeni duvar ekle / kaldır',key=k+'wall'):
+        e.maze[2][3]=1-int(e.maze[2][3]); reset()
+        if learning:
+            s['status']='Harita değişti; varsa eski Q tablosu korundu.'
         else:
-
-            status_placeholder.info(
-                st.session_state.message
-            )
-
-
-    # ==========================================
-    # 6. CANLI SENSÖR BİLGİLERİ
-    # ==========================================
-
-    def update_sensors():
-
-        readings = sensor.read()
-
-        for action, value in readings.items():
-
-            placeholder = sensor_placeholders[action]
-
-            if value == 1:
-
-                placeholder.error(
-                    f"{directions[action]}: Engel (1)"
-                )
-
-            else:
-
-                placeholder.success(
-                    f"{directions[action]}: Açık (0)"
-                )
-
-
-    # ==========================================
-    # 7. CANLI LIDAR BİLGİLERİ
-    # ==========================================
-
-    def update_lidar():
-
-        distances = lidar.read()
-
-        for action, distance in distances.items():
-
-            lidar_placeholders[action].metric(
-                directions[action],
-                f"{distance:.1f} m"
-            )
-
-
-    # ==========================================
-    # 8. TÜM EKRANI GÜNCELLE
-    # ==========================================
-
-    def refresh_dashboard():
-
-        draw_maze()
-
-        update_robot_info()
-
-        update_sensors()
-
-        update_lidar()
-
-
-    # ==========================================
-    # 9. SAYFA BAŞLIĞI VE AYARLAR
-    # ==========================================
-
-    st.title("Otonom Labirent Ajanı")
-
-    st.caption(
-        "Otonom Zeki Sistemler | Yol Planlama | Sanal Sensörler"
-    )
-
-    with st.expander("Simülasyon Ayarları", expanded=True):
-
-        st.header("Simülasyon Ayarları")
-
-        selected_algorithm = st.selectbox(
-            "Yol Planlama Algoritması",
-            ["Dijkstra", "A*", "Q-Learning"],
-            key="selected_algorithm",
-            on_change=lambda: st.session_state.update(
-                path=[],
-                travelled_path=[]
-            )
-        )
-
-        planner = qlearner if selected_algorithm == "Q-Learning" else planners[selected_algorithm]
-
-        episodes = st.number_input("Eğitim episode sayısı", 100, 10000, 1000, 100)
-        if st.button("Q-Learning Eğit"):
-            qlearner = QLearning(env)
-            with st.spinner("Ajan öğreniyor..."):
-                qlearner.train(int(episodes))
-            st.session_state.qlearner = qlearner
-            st.session_state.path = []
-            st.session_state.travelled_path = []
-            st.session_state.message = "Q-Learning eğitimi tamamlandı."
-            st.rerun()
-        if selected_algorithm == "Q-Learning" and not qlearner.history:
-            st.warning("Önce Q-Learning Eğit butonuna bas.")
-
-        animation_delay = st.slider(
-            "Adım bekleme süresi (saniye)",
-            min_value=0.1,
-            max_value=2.0,
-            value=0.5,
-            step=0.1
-        )
-
-        show_lidar = st.checkbox(
-            "Lidar ışınlarını göster",
-            value=True
-        )
-
-        st.divider()
-
-        st.write("**Renk Açıklamaları**")
-
-        st.markdown("""
-        - 🔵 Robot
-        - 🟢 Hedef
-        - ⚫ Duvar
-        - 🔴 Lidar ışınları
-        - Mavi kesikli çizgi: Planlanan rota
-        - Mavi düz çizgi: Geçilen yol
-        """)
-
-
-    # ==========================================
-    # 10. ANA EKRAN
-    # ==========================================
-
-    left, right = st.columns([2, 1])
-
-
-    # SOL PANEL
-    with left:
-
-        st.subheader("Labirent Ortamı")
-
-        maze_placeholder = st.empty()
-
-
-    # SAĞ PANEL
-    with right:
-
-        st.subheader("Robot Bilgileri")
-
-        position_placeholder = st.empty()
-        steps_placeholder = st.empty()
-        collisions_placeholder = st.empty()
-
-        st.divider()
-
-        st.subheader("Manuel Hareket Kontrolü")
-
-        st.button(
-            "⬆ Yukarı",
-            on_click=move,
-            args=("up",),
-            disabled=env.is_goal()
-        )
-
-        c1, c2, c3 = st.columns(3)
-
-        c1.button(
-            "⬅ Sol",
-            on_click=move,
-            args=("left",),
-            disabled=env.is_goal()
-        )
-
-        c2.button(
-            "⬇ Aşağı",
-            on_click=move,
-            args=("down",),
-            disabled=env.is_goal()
-        )
-
-        c3.button(
-            "➡ Sağ",
-            on_click=move,
-            args=("right",),
-            disabled=env.is_goal()
-        )
-
-        st.button(
-            "Sıfırla",
-            on_click=reset
-        )
-
-        status_placeholder = st.empty()
-
-        # Sanal sensörler
-        st.divider()
-        st.subheader("Sanal Sensörler")
-
-        sensor_placeholders = {}
-
-        for action in directions:
-
-            sensor_placeholders[action] = st.empty()
-
-        # Sanal Lidar
-        st.divider()
-        st.subheader("Sanal Lidar")
-
-        lidar_col1, lidar_col2 = st.columns(2)
-
-        lidar_placeholders = {
-            "up": lidar_col1.empty(),
-            "down": lidar_col2.empty(),
-            "left": lidar_col1.empty(),
-            "right": lidar_col2.empty()
-        }
-
-
-    # İlk ekran çizimi
-    refresh_dashboard()
-
-
-    # ==========================================
-    # 11. OTONOM KONTROL PANELİ
-    # ==========================================
-
-    st.divider()
-
-    st.subheader(
-        f"Otonom Kontrol — {selected_algorithm}"
-    )
-    control1, control2 = st.columns(2)
-
-    calculate_clicked = control1.button(
-        "Rotayı Hesapla",
-        use_container_width=True
-    )
-
-    start_clicked = control2.button(
-        "▶ Otonom Başlat",
-        type="primary",
-        use_container_width=True,
-        disabled=env.is_goal()
-    )
-
-    route_placeholder = st.empty()
-    progress_placeholder = st.empty()
-    live_placeholder = st.empty()
-
-
-    def update_route_info():
-
-        with route_placeholder.container():
-
-            if st.session_state.path:
-
-                st.metric(
-                    "Planlanan Rota Maliyeti",
-                    len(st.session_state.path) - 1
-                )
-
-                st.write(
-                    "Planlanan rota:",
-                    st.session_state.path
-                )
-
-            else:
-
-                st.caption("Henüz rota hesaplanmadı.")
-
-
-    # ==========================================
-    # 12. ROTA HESAPLAMA
-    # ==========================================
-
-    if calculate_clicked:
-
-        path = planner.find_path(
-            env.position,
-            env.goal
-        )
-
-        st.session_state.path = path
-        st.session_state.travelled_path = []
-
-        if path:
-
-            st.session_state.message = (
-                f"{selected_algorithm} rotası hesaplandı."
-            )
-
+            planner=AStar(e) if algorithm=='A*' else Dijkstra(e)
+            s['path']=planner.find_path(e.start,e.goal)
+            s['status']='Harita değişti; rota yeniden hesaplandı.' if s['path'] else 'Harita değişti; geçerli rota bulunamadı.'
+    if c.button('Öğrenilen rotayı göster' if learning else 'Rotayı hesapla',key=k+'plan',disabled=learning and st.session_state.get(k+'learner') is None):
+        reset(); learner=st.session_state.get(k+'learner'); planner=learner if learning else AStar(e) if algorithm=='A*' else Dijkstra(e)
+        s['path']=planner.find_path(e.start,e.goal) if planner else []
+        s['status']='Rota hazır' if s['path'] else ('Geçerli rota yok; Q politikası yine sınanabilir.' if learning else 'Geçerli rota bulunamadı.')
+    learner=st.session_state.get(k+'learner')
+    def action():
+        if e.is_goal():return None
+        if algorithm=='Q-Learning':
+            return learner.actions[int(np.argmax(learner.q[e.position]))] if learner is not None else None
+        p=(AStar(e) if algorithm=='A*' else Dijkstra(e)).find_path(e.position,e.goal)
+        if len(p)<2:return None
+        return MazeAgent(e).get_action(p[1])
+    def measure():
+        direction=action(); pos=np.array(e.position,dtype=float); rng=np.random.default_rng(42+s['attempts']); dist=VirtualLidar(e).read()[direction] if direction else None
+        raw=dist+rng.normal(0,sigma) if dist is not None else None
+        def prob(d):return float(d<=1) if sigma==0 else .5*(1+math.erf((1-d)/(sigma*math.sqrt(2))))
+        alarm=raw<=1 if raw is not None else None; a,b=prob(.5),prob(1.5)
+        if alarm is False:a,b=1-a,1-b
+        den=prior*a+(1-prior)*b; posterior=prior*a/den if den and alarm is not None else None
+        z=pos+rng.normal(0,r,2); pred=s['x'].copy(); P=s['P']; gain=P/(P+r*r); estimate=pred+gain*(z-pred)
+        speed=safe_speed(dist,method) if dist is not None else 0.
+        return dict(direction=direction,dist=dist,raw=raw,alarm=alarm,posterior=posterior,z=z,pred=pred,estimate=estimate,gain=gain,speed=float(speed))
+    def step():
+        m=measure(); direction=m['direction']; s['x']=m['estimate']; s['P']=(1-m['gain'])*s['P']
+        if direction is None: s.update(running=False,status='Hedefe ulaşıldı' if e.is_goal() else 'Önce eğitim yapın veya rota bulunamadı'); return
+        s['attempts']+=1; old=e.position
+        if m['speed']<=0:
+            s['collisions']+=1; s.update(running=False,status='Güvenlik duruşu: eski politika engel yönünü seçti. Yeniden eğitim yapabilirsiniz.')
         else:
+            moved=e.move(direction); s['collisions']+=int(not moved); s['elapsed']+=1/m['speed'] if moved else 0
+            s['x']=s['x']+np.array(e.position)-np.array(old); s['P']=s['P']+q*q
+        s['travel'].append(e.position); s['history'].append(m)
+        if e.is_goal():s.update(running=False,status='Hedefe ulaşıldı')
+        elif s['attempts']>=200:s.update(running=False,status='200 deneme sınırı')
+        s['next_at']=time.monotonic()+min(5.,1/max(m['speed'],.2))
+    def player():
+        a,b,c,d=st.columns(4)
+        if a.button('Başlat / Devam',key=k+'start',disabled=s['running'] or e.is_goal() or (learning and learner is None)):s.update(running=True,next_at=time.monotonic(),status='Hareket ediyor')
+        if b.button('Duraklat',key=k+'pause'):s.update(running=False,status='Duraklatıldı')
+        if c.button('Sıfırla',key=k+'reset'):reset()
+        if d.button('Sonraki adım',key=k+'next',disabled=s['running'] or e.is_goal() or (learning and learner is None)):step()
+        if s['running'] and time.monotonic()>=s['next_at']:step()
+        m=measure(); left,right=st.columns([3,2]); fig,ax=plt.subplots(figsize=(7,6)); ax.imshow((np.array(e.maze)==1).astype(int),cmap='Greys',vmin=0,vmax=1)
+        route=s['path']
+        if not route and algorithm=='Q-Learning' and learner is not None:route=learner.find_path(e.start,e.goal)
+        if not route and not learning:route=(AStar(e) if algorithm=='A*' else Dijkstra(e)).find_path(e.start,e.goal)
+        if route:ax.plot([p[1] for p in route],[p[0] for p in route],':',color='royalblue',label='Öğrenilen rota' if learning else 'Planlanan rota')
+        ax.plot([p[1] for p in s['travel']],[p[0] for p in s['travel']],color='royalblue',lw=3,label='İzlenen rota')
+        rr,cc=e.position
+        if m['direction']:
+            dr,dc=e.actions[m['direction']]; ax.plot([cc,cc+dc*m['dist']],[rr,rr+dr*m['dist']],color='green',lw=3,label='Gerçek Lidar'); ax.plot([cc,cc+dc*max(0,m['raw'])],[rr,rr+dr*max(0,m['raw'])],'--',color='darkorange',label='Ham Lidar')
+        for p,color,marker,label in [(m['z'],'firebrick','x','Ham konum'),(m['pred'],'darkorange','D','Hareket tahmini'),(m['estimate'],'seagreen','^','Kalman')]:ax.scatter(p[1],p[0],c=color,marker=marker,s=85,label=label,zorder=5)
+        ax.scatter(cc,rr,c='royalblue',s=150,label='Robot',zorder=6); ax.scatter(e.goal[1],e.goal[0],c='green',marker='s',s=100,label='Hedef'); ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.4); ax.legend(loc='upper center',bbox_to_anchor=(.5,-.08),ncol=2,fontsize=8); fig.tight_layout(); left.pyplot(fig); plt.close(fig)
+        with right:
+            st.write('**'+s['status']+'**'); st.write(f'Konum: {e.position} | Deneme: {s["attempts"]} | Engel / duruş: {s["collisions"]}')
+            st.write(f'Yön: {DIR_TR.get(m["direction"],"—")} | Hız: {m["speed"]:.3f} m/s | Süre: {s["elapsed"]:.2f} s')
+            if m['dist'] is not None:
+                st.write(f'Lidar: {m["dist"]:.3f} m → Gauss ölçümü: {m["raw"]:.3f} m'); st.write(f'Uyarı: {"Var" if m["alarm"] else "Yok"} | Bayes: %{prior*100:.1f} → '+(f'%{m["posterior"]*100:.1f}' if m['posterior'] is not None else 'tanımsız'))
+                st.write(f'Yakın / orta / uzak üyelikleri: '+ ' / '.join(f'{v:.2f}' for v in memberships(m['dist'])))
+            st.write('Kalman konumu: '+str(tuple(np.round(m['estimate'],3)))+' | Kazanç: '+str(tuple(np.round(m['gain'],3))))
+            if algorithm=='Q-Learning' and learner is not None:st.table([{'Yön':DIR_TR.get(a,a),'Q':round(float(v),3)} for a,v in zip(learner.actions,learner.q[e.position])])
+    fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
+    if fragment:fragment(run_every=.25)(player)()
+    else: s['running']=False; st.caption('Otomatik oynatma için Streamlit 1.37+ gerekir.'); player()
 
-            st.session_state.message = (
-                "Henüz geçerli rota bulunamadı. Q-Learning seçiliyse eğitim yap veya episode sayısını artır."
-            )
-
-        refresh_dashboard()
-
-
-    update_route_info()
-
-
-    # ==========================================
-    # 13. OTONOM HAREKET VE ANİMASYON
-    # ==========================================
-
-    if start_clicked:
-
-        path = planner.find_path(
-            env.position,
-            env.goal
-        )
-
-        st.session_state.path = path
-        st.session_state.travelled_path = []
-
-        if not path:
-
-            st.session_state.message = (
-                "Henüz geçerli rota bulunamadı. Q-Learning seçiliyse eğitim yap veya episode sayısını artır."
-            )
-
-            live_placeholder.error(
-                st.session_state.message
-            )
-
-            refresh_dashboard()
-            update_route_info()
-
-        else:
-
-            st.session_state.travelled_path = [
-                env.position
-            ]
-
-            st.session_state.message = (
-                "Robot otonom olarak hareket ediyor..."
-            )
-
-            total = len(path) - 1
-
-            progress = progress_placeholder.progress(0)
-
-            update_route_info()
-            refresh_dashboard()
-
-            time.sleep(animation_delay)
-
-            # Rotayı adım adım takip et
-            for index, target in enumerate(path[1:], 1):
-
-                success = agent.move_to(target)
-
-                if not success:
-
-                    st.session_state.collisions += 1
-
-                    st.session_state.message = (
-                        "Otonom hareket durduruldu."
-                    )
-
-                    live_placeholder.error(
-                        "Robot ilerleyemedi."
-                    )
-
-                    refresh_dashboard()
-
-                    break
-
-                st.session_state.steps += 1
-
-                st.session_state.travelled_path.append(
-                    env.position
-                )
-
-                st.session_state.message = (
-                    f"Otonom hareket: {index}/{total}"
-                )
-
-                # Robot, grafik ve sensörler canlı güncellenir
-                refresh_dashboard()
-
-                progress.progress(index / total)
-
-                live_placeholder.info(
-                    f"Robot konumu: {env.position} "
-                    f"| Adım: {index}/{total}"
-                )
-
-                time.sleep(animation_delay)
-
-            if env.is_goal():
-
-                st.session_state.message = (
-                    f"{selected_algorithm} ile hedefe ulaşıldı!"
-                )
-
-                refresh_dashboard()
-
-            # Buton durumlarını da yenile
-            st.rerun()
-
-
-    # ==========================================
-    # 14. SONUÇ
-    # ==========================================
-
-    if env.is_goal():
-
-        progress_placeholder.progress(1.0)
-
-        live_placeholder.success(
-            f"Robot hedefe ulaştı! "
-            f"Toplam hareket: {st.session_state.steps} | "
-            f"Engel denemesi: {st.session_state.collisions}"
-        )
-
-
-    # 15. ALGORİTMA PERFORMANS KARŞILAŞTIRMASI
-    st.divider()
-    st.subheader("Algoritma Performans Karşılaştırması")
-    st.caption("Her iki algoritma aynı başlangıç ve hedef ile çalıştırılır. Robot hareket ettirilmez.")
-
-    if st.button("Algoritmaları Karşılaştır"):
-        results = []
-        for name, algorithm in planners.items():
-            start_time = time.perf_counter()
-            path = algorithm.find_path(env.start, env.goal)
-            elapsed_ms = (time.perf_counter() - start_time) * 1000
-            results.append({
-                "Algoritma": name,
-                "Rota Maliyeti": len(path) - 1 if path else None,
-                "İncelenen Düğüm": getattr(algorithm, "visited_count", None),
-                "Süre (ms)": round(elapsed_ms, 6)
-            })
-        st.session_state.comparison_results = results
-
-    if "comparison_results" in st.session_state:
-        results = st.session_state.comparison_results
-        st.dataframe(results, use_container_width=True, hide_index=True)
-        if any(item["İncelenen Düğüm"] is None for item in results):
-            st.warning("Düğüm karşılaştırması için her iki algoritmada visited_count sayacı bulunmalıdır.")
-        for metric in ("Rota Maliyeti", "İncelenen Düğüm", "Süre (ms)"):
-            if any(item[metric] is None for item in results):
-                continue
-            fig, ax = plt.subplots(figsize=(7, 3))
-            bars = ax.bar([item["Algoritma"] for item in results],
-                          [item[metric] for item in results],
-                          color=["gray", "dodgerblue"])
-            ax.bar_label(bars, fmt="%.6f" if metric == "Süre (ms)" else "%g")
-            ax.set_ylabel(metric)
-            ax.set_title(metric + " karşılaştırması")
-            ax.margins(y=0.2)
-            fig.tight_layout()
-            st.pyplot(fig)
-            plt.close(fig)
-        st.caption("Süre yalnızca rota hesaplamasını içerir; animasyon süresi dahil değildir. Tek ölçüm donanım ve sistem yüküne göre değişebilir.")
-
-
-    st.divider()
-    st.subheader("Q-Learning Eğitim Sonuçları")
-    if qlearner.history:
-        history = qlearner.history
-        recent = history[-100:]
-        st.metric("Son 100 episode başarı oranı", f"{100*sum(x['success'] for x in recent)/len(recent):.1f}%")
-        st.metric("Son 100 episode ortalama hareket denemesi", f"{sum(x['steps'] for x in recent)/len(recent):.2f}")
-        for field, label in [("reward", "Toplam ödül"), ("steps", "Hareket denemesi"), ("epsilon", "Keşif olasılığı")]:
-            st.write(label)
-            st.line_chart([x[field] for x in history])
-            st.caption({'reward':'Ödül yükselirse politika iyileşiyor olabilir.','steps':'Adım azalması daha verimli denemeleri gösterir; başarıyla birlikte okunmalı.','epsilon':'Keşif olasılığı azalır, öğrenilmiş hareketler daha sık seçilir.'}[field])
-        st.write("Robotun mevcut konumundaki Q değerleri")
-        st.dataframe([{"Hareket": a, "Q": float(qlearner.q[env.position][i])} for i,a in enumerate(qlearner.actions)], hide_index=True)
-        learned = qlearner.find_path(env.start, env.goal)
-        st.write("Öğrenilen rota:", learned if learned else "Geçerli rota henüz öğrenilmedi.")
-    else:
-        st.info("Eğitim sonuçlarını görmek için sol menüden Q-Learning Eğit butonuna bas.")
-
-    # Ders 07: ölçüm belirsizliği deneyi (ideal navigasyondan bağımsız)
-    from noise import GaussianNoise, bayes_obstacle
-    st.divider()
-    st.subheader('Ders 07 — Sensör Gürültüsü ve Bayes')
-    st.caption('Bu deney ideal Lidar ve navigasyon akışını değiştirmez.')
-    direction = st.selectbox('Ölçüm yönü', list(directions), format_func=lambda a: directions[a])
-    sigma = st.slider('Gürültü standart sapması (m)', 0.0, 0.5, 0.1, 0.01)
-    count = st.slider('Ölçüm sayısı', 10, 1000, 100, 10)
-    if st.button('Gürültülü ölçüm üret'):
-        truth = lidar.read()[direction]
-        values = GaussianNoise(sigma).sample(truth, count)
-        st.session_state.noise_experiment = (truth, values, sigma, direction, env.position)
-    if 'noise_experiment' in st.session_state:
-        truth, values, used_sigma, used_direction, position = st.session_state.noise_experiment
-        st.caption(f'Deney konumu: {position} | Yön: {directions[used_direction]} | Model σ: {used_sigma:.2f} m')
-        cols = st.columns(4)
-        for col, label, value in zip(cols, ['Gerçek mesafe (m)', 'Ortalama (m)', 'Varyans (m²)', 'Standart sapma (m)'], [truth, np.mean(values), np.var(values), np.std(values)]):
-            col.metric(label, f'{value:.4f}')
-        fig, ax = plt.subplots(figsize=(8, 3))
-        ax.plot(values, label='Gürültülü ölçüm')
-        ax.axhline(truth, linestyle='--', label='Gerçek mesafe')
-        ax.set(xlabel='Ölçüm', ylabel='Mesafe (m)')
-        ax.legend(); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
-        fig, ax = plt.subplots(figsize=(8, 3))
-        ax.hist(values, bins=20, edgecolor='white')
-        ax.axvline(truth, linestyle='--', label='Gerçek mesafe')
-        ax.set(xlabel='Mesafe (m)', ylabel='Frekans')
-        ax.legend(); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
-        st.caption('Zaman grafiğinde referans etrafındaki sapmalar gürültüyü; histogramda genişlik standart sapmayı gösterir.')
-        st.caption('Ham Gauss örnekleri negatif olabilir; fiziksel mesafe olarak kullanılmaz.')
-    st.subheader('Bayes — Engel olasılığı')
-    p = st.slider('Önceki duvar olasılığı', 0.0, 1.0, 0.3, 0.01)
-    d = st.slider('Doğru uyarı olasılığı', 0.0, 1.0, 0.9, 0.01)
-    f = st.slider('Yanlış uyarı olasılığı', 0.0, 1.0, 0.1, 0.01)
-    posterior = bayes_obstacle(p, d, f)
-    if posterior is None:
-        st.warning('Uyarı olasılığı sıfır: posterior tanımsız.')
-    else:
-        st.metric('Uyarı sonrası duvar olasılığı', f'{posterior:.2%}', f'{100*(posterior-p):+.2f} yüzde puan')
-
-    # Ders 08 — bağımsız doğrusal konum kestirimi deneyi
-    from kalman import simulate
-    st.divider()
-    st.subheader('Ders 08 — Kalman Filtresi')
-    st.caption('Sabit hızlı 1B koridor deneyi; mevcut labirent navigasyonunu değiştirmez.')
-    ks = st.slider('Süreç ivme gürültüsü σ (m/s²)', 0.0, 1.0, 0.1, 0.05, key='kf_q')
-    rs = st.slider('Konum sensörü gürültüsü σ (m)', 0.1, 3.0, 0.5, 0.1, key='kf_r')
-    n = st.slider('Zaman adımı sayısı', 20, 200, 60, 10, key='kf_n')
-    truth, measured, estimated, speeds, uncertainty = simulate(n, ks, rs)
-    a,b = st.columns(2)
-    a.metric('Ham ölçüm RMSE (m)', f'{np.sqrt(np.mean((measured-truth)**2)):.3f}')
-    b.metric('Kalman RMSE (m)', f'{np.sqrt(np.mean((estimated-truth)**2)):.3f}')
-    t = np.arange(1,n+1)
-    fig, ax = plt.subplots(figsize=(9,4))
-    ax.plot(t,truth,label='Gerçek konum'); ax.plot(t,measured,'.',label='Ölçüm'); ax.plot(t,estimated,label='Kalman')
-    ax.fill_between(t,estimated-2*uncertainty,estimated+2*uncertainty,alpha=.15,label='Tahmin ±2σ')
-    ax.set(xlabel='Zaman (s)',ylabel='Konum (m)'); ax.legend(); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
-    fig, ax = plt.subplots(figsize=(9,3))
-    ax.plot(t,measured-truth,label='Ham hata'); ax.plot(t,estimated-truth,label='Kalman hatası'); ax.axhline(0,color='gray'); ax.set(xlabel='Zaman (s)',ylabel='Hata (m)'); ax.legend(); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
-    st.line_chart({'Tahmini hız':speeds,'Gerçek hız':np.ones(n)})
-    st.caption('Konum çizgilerini referansa yakınlık, hata grafiğini sıfıra yakınlık, hız grafiğini 1 m/s referansı ile yorumla. RMSE karşılaştırması bu deneyin nicel ölçütüdür.')
-    st.caption('Sabit seed 42 ile aynı ayarlar tekrar üretilebilir. Q model belirsizliğidir; gerçek hareket bu deneyde sabit hızlıdır.')
-
-    # Ders 09 — Bulanık mantık hız kontrolü deneyi
-    from fuzzy import memberships, sugeno, mamdani, safe_speed
-    st.divider()
-    st.subheader('Ders 09 — Bulanık Mantık')
-    st.caption('Hız önerisi deneyi; mevcut hücre tabanlı navigasyon ve animasyon değiştirilmez.')
-    fdir = st.selectbox('Lidar yönü', list(directions), format_func=lambda a: directions[a], key='fuzzy_dir')
-    source = st.radio('Mesafe kaynağı', ['Lidar', 'Manuel'], horizontal=True, key='fuzzy_source')
-    fd = float(lidar.read()[fdir]) if source == 'Lidar' else st.slider('Deney mesafesi (m)', 0., 4., 1., .05, key='fuzzy_distance')
-    method = st.radio('Kontrol yöntemi', ['Sugeno', 'Mamdani'], horizontal=True, key='fuzzy_method')
-    w = memberships(fd)
-    for col, name, value in zip(st.columns(3), ['Yakın', 'Orta', 'Uzak'], w):
-        col.metric(name, f'{value:.2f}')
-    ms, vx, aggregate = mamdani(fd)
-    for col, name, value in zip(st.columns(3), ['Sugeno (m/s)', 'Mamdani (m/s)', 'Güvenlik sonrası komut (m/s)'], [sugeno(fd), ms, safe_speed(fd, method)]):
-        col.metric(name, f'{value:.3f}')
-    if fd <= .5:
-        st.warning('Güvenlik kuralı: dur. Komşu hücreye hareket edilmemeli.')
-    xx = np.linspace(0, max(3.5, fd), 201)
-    fig, ax = plt.subplots(figsize=(8,3))
-    for name, vals in zip(['Yakın','Orta','Uzak'], np.array([memberships(d) for d in xx]).T):
-        ax.plot(xx, vals, label=name)
-    ax.axvline(fd, linestyle='--', label='Ölçüm'); ax.set(xlabel='Mesafe (m)', ylabel='Üyelik'); ax.legend(); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
-    fig, ax = plt.subplots(figsize=(8,3))
-    ax.fill_between(vx, aggregate, alpha=.3); ax.axvline(ms, linestyle='--', label='Ağırlık merkezi'); ax.set(xlabel='Hız (m/s)', ylabel='Birleşik üyelik'); ax.legend(); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
-    fig, ax = plt.subplots(figsize=(8,3))
-    ax.plot(xx, [sugeno(d) for d in xx], label='Sugeno'); ax.plot(xx, [mamdani(d)[0] for d in xx], label='Mamdani'); ax.set(xlabel='Mesafe (m)', ylabel='Önerilen hız (m/s)'); ax.legend(); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
-
-    st.caption('Üyelik grafiği aktif kuralları, birleşik küme Mamdani ağırlık merkezini, hız eğrileri iki yöntemin farklı çıktısını gösterir.')
-    # DERS 10 — Bağımsız performans deneyi
-    from benchmark import run_benchmark
-    st.divider()
-    st.subheader('Ders 10 — Değişen ortama uyum deneyi')
-    st.caption('10 bağımsız eğitim; her eğitim 1000 episode. Mevcut robot ve Q tablosu korunur.')
-    if st.button('Performans deneyini çalıştır', key='final_benchmark_button'):
-        with st.spinner('Algoritmalar test ediliyor...'):
-            st.session_state.final_benchmark_results = run_benchmark(env, QLearning)
-    if isinstance(st.session_state.get('final_benchmark_results'), tuple):
-        searches, policies = st.session_state.final_benchmark_results
-        st.dataframe(searches, hide_index=True)
-        summary = []
-        for label in ['Orijinal', 'Yeni engel', 'Yeniden eğitim']:
-            group = [r for r in policies if r['Ortam'] == label]
-            successful = [r for r in group if r['Basari']]
-            summary.append({'Ortam': label, 'Başarı (%)': 100*len(successful)/len(group),
-                            'Başarılı rota ortalaması': float(np.mean([r['Adim'] for r in successful])) if successful else None,
-                            'Ortalama engel denemesi': float(np.mean([r['Engel'] for r in group]))})
-        st.dataframe(summary, hide_index=True)
-        st.bar_chart({r['Ortam']: [r['Başarı (%)']] for r in summary})
-        st.caption('Başarı düşüşü ortam değişiminin etkisini, yeniden eğitim sonrası artış adaptasyonu gösterir.')
-        st.dataframe(policies, hide_index=True)
-        st.caption('Arama süreleri 100 tekrarın medyanıdır; politika ve eğitim süreleri ayrı raporlanır. Animasyon dahil değildir.')
-
-# Independent lesson environments: no shared robot or Q-table between tabs.
 def world(key):
     if key not in st.session_state:
         st.session_state[key] = MazeEnvironment()
@@ -935,8 +152,18 @@ def manual(e,k):
     cols=st.columns(5)
     for col,(a,label) in zip(cols,zip(['up','down','left','right'],['↑','↓','←','→'])):
         if col.button(label,key=k+a):
-            if not e.is_goal() and not e.move(a): st.warning('Engel veya sınır.')
-    if cols[4].button('Sıfırla',key=k+'reset'): e.reset()
+            if not e.is_goal():
+                old=e.position; dr,dc=e.actions[a]; target=(old[0]+dr,old[1]+dc)
+                moved=e.move(a)
+                st.session_state[k+'manual_result']=(old,target,moved,e.position)
+    if cols[4].button('Sıfırla',key=k+'reset'):
+        e.reset(); st.session_state.pop(k+'manual_result',None)
+    result=st.session_state.get(k+'manual_result')
+    if result:
+        old,target,moved,new=result
+        st.write(f'Komut: {old} → {target} | Son konum: {new}')
+        if moved: st.success('Ortam hareketi kabul etti.')
+        else: st.warning('Ortam hareketi reddetti: '+('Labirent sınırı' if not (0<=target[0]<e.rows and 0<=target[1]<e.cols) else 'Duvar')+'. Bu kontrol sensör ölçümü değildir.')
 
 def route_demo(e,k,algorithm,size=1.):
     delay=st.slider('Animasyon gecikmesi',0.05,1.,0.2,key=k+'delay')
@@ -954,7 +181,8 @@ def route_demo(e,k,algorithm,size=1.):
     if path: st.write(f'Rota: {len(path)-1} adım / {(len(path)-1)*size:g} m',path)
     if e.is_goal(): st.success('Hedefe ulaşıldı.')
 
-WEEKS = [('Ajan, matris ve vektör', 'Robotu ve ortamı temsil etmek.', 'Ajan: hedefe ulaşan yazılım robotu. Matris: 0 açık, 1 duvar, 2 başlangıç, 3 hedef. Vektör: (satır, sütun) ve hareket farkı.', 'Hareket denklemi: yeni konum = mevcut konum + yön vektörü. Algı sensörlerden, karar algoritmalardan, eylem move() fonksiyonundan gelir.', 'Ayrık hareket: hücre hücre ilerleme; bizim modelimiz. Sürekli kinematik: konum ve açının zamanla değişimi. Jacobian: hareket değişiminin konum/hıza etkisini veren türev matrisi. İkisi de gereksiz; konumu vektör toplamasıyla buluyoruz.', 'Sağ hareket: (0,0)+(0,1)=(0,1). Duvara hareket reddedilir.'), ('Sanal sensörler', 'Komşu engelleri algılamak.', 'İkili sensör: dört yönde 0 açık, 1 engel veya sınır.', 'Ölçüm modeli z=h(x)+v: x gerçek durum, h sensör modeli, z ölçüm, v hata. İdeal sanal sensörde v=0; komşu hücre doğrudan kontrol edilir.', 'Kamera görüntü, radar radyo dalgasıyla mesafe/hız, GPS uyduyla konum, IMU ivme ve açısal hız ölçer. Bunlar modellenmedi: harita ve konum kesin, dört komşunun engel bilgisi yeterli.', 'Başlangıçta yalnız sağ açık. Robot hareket edince dört değer değişir.'), ('Lidar ve rotasyon', 'Engelin uzaklığını ölçmek.', 'Lidar: ışıkla mesafe ölçümü. Gerçekte ToF d=cΔt/2; simülasyonda d=(k−0,5)L. k engelin hücre uzaklığı, L hücre boyutu.', 'Mesafe denklemi d=(k−0,5)L: k engelin kaç hücre ötede olduğu, L hücre kenarıdır. Yarım hücre çıkarılır çünkü ölçüm merkezden duvar yüzeyine yapılır.', 'ToF ışığın gidiş-dönüş süresinden mesafe bulur. Rotasyon yön değişimidir; 360° tarama tüm açıları ölçer. Gerçek lazer ve sürekli açı yok: dört sabit yön ve hücre sayımı yeterli.', 'Komşu duvar 1 m hücrede 0,5 m; 2 m hücrede 1 m. Kırmızı çizgi uzadıkça engel uzaklaşır.'), ('Dijkstra', 'Bilinen haritada en kısa rotayı bulmak.', 'Graf: açık hücre düğüm, komşuluk kenar, her hareket maliyeti 1. Dijkstra en düşük birikmiş maliyeti önce inceler.', 'Maliyet güncellemesi d(v)=min(d(v), d(u)+w): u mevcut, v komşu düğüm, w hareket maliyeti. Daha ucuz yol bulunursa kayıt güncellenir.', 'BFS (genişlik öncelikli arama) katman katman ilerler; eşit maliyette en kısa yolu bulur. Dijkstra seçildi: farklı negatif olmayan hareket maliyetlerine de genişletilebilir.', 'Kesikli çizgi rota; orijinal haritada 8 hareket. Düğüm sayısı robotun hareket sayısı değildir.'), ('A*', 'Hedefe yönelik arama ile gereksiz incelemeyi azaltmak.', 'f=g+h: g şimdiye kadarki maliyet, h kalan maliyet tahmini. Manhattan = satır ve sütun farklarının mutlak toplamı.', 'A* öncelik denklemi f=g+h: g kat edilen maliyet, h hedefe kalan tahmin. En küçük f önce incelenir; böylece hedefe yönelik arama yapılır.', 'Öklid iki nokta arasındaki düz çizgi mesafesidir. Manhattan yatay ve düşey farkların toplamıdır. Çapraz hareket olmadığı için Manhattan daha sıkı bir alt sınır sağlar.', 'Aynı 8 adım; örnek 17 yerine 9 düğüm. Daha az düğüm her zaman daha kısa süre demek değildir.'), ('Q-Learning', 'Deneyimden hareket politikası öğrenmek.', 'Episode: başlangıçtan hedefe veya 200 hareket denemesi sınırına kadar bir eğitim turu. Q-table: her konum ve yön için beklenen ödül değeri.', 'Ödül tasarımı: hedef +100 ulaşmayı teşvik eder; engel −10 geçersiz hareketi caydırır; adım −1 gereksiz dolaşmayı azaltır. Bunlar seçilmiş deney değerleridir.', 'Q değeri beklenen toplam indirgenmiş ödüldür. Eğitimden sonra en yüksek Q değerli yön seçilir; çünkü öğrenilen politikaya göre en avantajlı harekettir. A* ise haritadan rota hesaplar, öğrenmez.', 'Ödül artışı, deneme sayısı azalması ve son 100 turun başarısı birlikte okunur. Q değeri olasılık değildir.'), ('Gauss ve Bayes', 'Sensör belirsizliğini ayrı deneyde incelemek.', 'Gauss: ölçüm hatasını ortalama ve standart sapma (σ) ile modelleyen dağılım. Bayes: yeni kanıtla önceki olasılığı günceller.', 'Bayes teoremi P(A|B)=P(B|A)P(A)/P(B): A engel, B sensör uyarısı. Önceki engel olasılığını uyarının güvenilirliğine göre günceller.', 'Deterministik: aynı durum ve eylem aynı sonucu verir. Ana labirent böyle çalışır; Gauss ve Bayes yalnız belirsizlik deneyinde kullanılır. Gauss her hata türünü temsil etmez.', 'σ büyürse ölçümler daha çok saçılır. Önsel %30, doğru uyarı %90, yanlış uyarı %10 → uyarı sonrası %79,4 engel olasılığı.'), ('Kalman filtresi', 'Gürültülü ölçümden konum ve hız kestirmek.', 'Kalman: hareket modeliyle tahmin yapar, ölçümle düzeltir. RMSE: gerçek değerden sapmanın kareli ortalamasının karekökü.', 'Kalman kazancı K, tahmin ile ölçüm arasındaki düzeltmenin ağırlığını belirler. Ölçüm güvenilir olduğunda ölçüme daha fazla ağırlık verilir.', 'EKF, doğrusal olmayan hareket/ölçüm modelini yerel olarak doğrusallaştırır. SLAM, bilinmeyen haritayı oluştururken konumu kestirir. Koridor modeli doğrusal; ana harita ve konum biliniyor.', 'Gerçek çizgiye yakınlık ve düşük RMSE daha iyi kestirim demektir. Her gürültü ayarında iyileşme garanti değildir.'), ('Bulanık mantık', 'Mesafeye göre kademeli hız önerisi üretmek.', 'Üyelik: mesafenin yakın/orta/uzak kavramına uyumu (0–1). Mamdani birleşik üyelikten merkez; Sugeno ağırlıklı sayısal ortalama üretir.', 'Sugeno ağırlıklı ortalaması: hız = Σ(üyelik × kural hızı)/Σüyelik. Birden fazla aktif kuralın önerisini tek hızda birleştirir.', 'Keskin eşik tek sınırda aniden karar değiştirir. Bulanık mantık kademeli öneri verir. Sugeno sayısal çıktı, Mamdani üyelik kümeleriyle karşılaştırma sağlar; ana hareket kontrolüne bağlı değildir.', '1 m mesafede Sugeno 0,4 m/s. Mesafe arttıkça öneri genellikle artar; güvenlik eşiği ayrı uygulanır.'), ('Performans ve adaptasyon', 'Planlama ile öğrenmeyi aynı koşullarda karşılaştırmak.', 'Adım: hareket sayısı; düğüm: aramada incelenen hücre; seed: rastgelelik başlangıcı; başarı: hedefe erişim.', '10 eğitim farklı rastgele başlangıçlarla tekrarlanır; 100 süre ölçümünün medyanı uç değer etkisini azaltır. Bunlar deney tasarımı seçimleridir.', 'Medyan sıralı ölçümlerin ortasındaki değerdir; uç sürelerden daha az etkilenir. Seed rastgele deneyin başlangıç değeridir. Tek ölçüm yerine tekrar kullanılır; eğitim ve rota süreleri ayrıdır.', 'Yeni duvar sonrası Dijkstra/A* yeniden planlar; eski Q politikası başarısız olabilir. Yeniden eğitim otomatik adaptasyon değildir.')]
+WEEKS = [('Ajan, matris ve vektör', 'Robotu ve ortamı temsil etmek.', 'Ajan: hedefe ulaşan yazılım robotu. Matris: 0 açık, 1 duvar, 2 başlangıç, 3 hedef. Vektör: (satır, sütun) ve hareket farkı.', 'Robotun konumu satır ve sütun olarak saklanır; ok tuşu ilgili koordinatı bir artırır veya azaltır. Algı sensörlerden, karar algoritmalardan, eylem move() fonksiyonundan gelir.', 'Ayrık hareket: hücre hücre ilerleme; bizim modelimiz. Sürekli kinematik: konum ve açının zamanla değişimi. Jacobian: hareket değişiminin konum/hıza etkisini veren türev matrisi. İkisi de gereksiz; konumu vektör toplamasıyla buluyoruz.', 'Sağ hareket: (0,0)+(0,1)=(0,1). Duvara hareket reddedilir.'), ('Sanal sensörler', 'Komşu engelleri algılamak.', 'İkili sensör: dört yönde 0 açık, 1 engel veya sınır.', 'Ölçüm modeli z=h(x)+v: x gerçek durum, h sensör modeli, z ölçüm, v hata. İdeal sanal sensörde v=0; komşu hücre doğrudan kontrol edilir.', 'Kamera görüntü, radar radyo dalgasıyla mesafe/hız, GPS uyduyla konum, IMU ivme ve açısal hız ölçer. Bunlar modellenmedi: harita ve konum kesin, dört komşunun engel bilgisi yeterli.', 'Başlangıçta yalnız sağ açık. Robot hareket edince dört değer değişir.'), ('Sanal Lidar', 'Engelin uzaklığını ölçmek.', 'Lidar engel uzaklığını ölçer. Bizim simülasyonumuz dört yönde hücre sayar.', 'Mesafe denklemi d=(k−0,5)L: k engelin kaç hücre ötede olduğu, L hücre kenarıdır. Yarım hücre çıkarılır çünkü ölçüm merkezden duvar yüzeyine yapılır.', 'ToF ışığın gidiş-dönüş süresinden mesafe bulur. Rotasyon yön değişimidir; 360° tarama tüm açıları ölçer. Gerçek lazer ve sürekli açı yok: dört sabit yön ve hücre sayımı yeterli.', 'Komşu duvar 1 m hücrede 0,5 m; 2 m hücrede 1 m. Kırmızı çizgi uzadıkça engel uzaklaşır.'), ('Dijkstra', 'Bilinen haritada en kısa rotayı bulmak.', 'Graf: açık hücre düğüm, komşuluk kenar, her hareket maliyeti 1. Dijkstra en düşük birikmiş maliyeti önce inceler.', 'Maliyet güncellemesi d(v)=min(d(v), d(u)+w): u mevcut, v komşu düğüm, w hareket maliyeti. Daha ucuz yol bulunursa kayıt güncellenir.', 'BFS (genişlik öncelikli arama) katman katman ilerler; eşit maliyette en kısa yolu bulur. Dijkstra seçildi: farklı negatif olmayan hareket maliyetlerine de genişletilebilir.', 'Kesikli çizgi rota; orijinal haritada 8 hareket. Düğüm sayısı robotun hareket sayısı değildir.'), ('A*', 'Hedefe yönelik arama ile gereksiz incelemeyi azaltmak.', 'f=g+h: g şimdiye kadarki maliyet, h kalan maliyet tahmini. Manhattan = satır ve sütun farklarının mutlak toplamı.', 'A* öncelik denklemi f=g+h: g kat edilen maliyet, h hedefe kalan tahmin. En küçük f önce incelenir; böylece hedefe yönelik arama yapılır.', 'Öklid iki nokta arasındaki düz çizgi mesafesidir. Manhattan yatay ve düşey farkların toplamıdır. Çapraz hareket olmadığı için Manhattan daha sıkı bir alt sınır sağlar.', 'Aynı 8 adım; örnek 17 yerine 9 düğüm. Daha az düğüm her zaman daha kısa süre demek değildir.'), ('Q-Learning', 'Deneyimden hareket politikası öğrenmek.', 'Episode: başlangıçtan hedefe veya 200 hareket denemesi sınırına kadar bir eğitim turu. Q-table: her konum ve yön için beklenen ödül değeri.', 'Ödül tasarımı: hedef +100 ulaşmayı teşvik eder; engel −10 geçersiz hareketi caydırır; adım −1 gereksiz dolaşmayı azaltır. Bunlar seçilmiş deney değerleridir.', 'Q değeri beklenen toplam indirgenmiş ödüldür. Eğitimden sonra en yüksek Q değerli yön seçilir; çünkü öğrenilen politikaya göre en avantajlı harekettir. A* ise haritadan rota hesaplar, öğrenmez.', 'Ödül artışı, deneme sayısı azalması ve son 100 turun başarısı birlikte okunur. Q değeri olasılık değildir.'), ('Gauss ve Bayes', 'Sensör belirsizliğini ayrı deneyde incelemek.', 'Gauss: ölçüm hatasını ortalama ve standart sapma (σ) ile modelleyen dağılım. Bayes: yeni kanıtla önceki olasılığı günceller.', 'Bayes teoremi P(A|B)=P(B|A)P(A)/P(B): A engel, B sensör uyarısı. Önceki engel olasılığını uyarının güvenilirliğine göre günceller.', 'Deterministik: aynı durum ve eylem aynı sonucu verir. Ana labirent böyle çalışır; Gauss ve Bayes yalnız belirsizlik deneyinde kullanılır. Gauss her hata türünü temsil etmez.', 'σ büyürse ölçümler daha çok saçılır. Önsel %30, doğru uyarı %90, yanlış uyarı %10 → uyarı sonrası %79,4 engel olasılığı.'), ('Kalman filtresi', 'Gürültülü ölçümden konum ve hız kestirmek.', 'Kalman: hareket modeliyle tahmin yapar, ölçümle düzeltir. RMSE: gerçek değerden sapmanın kareli ortalamasının karekökü.', 'Kalman kazancı K, tahmin ile ölçüm arasındaki düzeltmenin ağırlığını belirler. Ölçüm güvenilir olduğunda ölçüme daha fazla ağırlık verilir.', 'EKF, doğrusal olmayan hareket/ölçüm modelini yerel olarak doğrusallaştırır. SLAM, bilinmeyen haritayı oluştururken konumu kestirir. Koridor modeli doğrusal; ana harita ve konum biliniyor.', 'Gerçek çizgiye yakınlık ve düşük RMSE daha iyi kestirim demektir. Her gürültü ayarında iyileşme garanti değildir.'), ('Bulanık mantık', 'Mesafeye göre kademeli hız önerisi üretmek.', 'Üyelik: mesafenin yakın/orta/uzak kavramına uyumu (0–1). Mamdani birleşik üyelikten merkez; Sugeno ağırlıklı sayısal ortalama üretir.', 'Sugeno ağırlıklı ortalaması: hız = Σ(üyelik × kural hızı)/Σüyelik. Birden fazla aktif kuralın önerisini tek hızda birleştirir.', 'Keskin eşik tek sınırda aniden karar değiştirir. Bulanık mantık kademeli öneri verir. Sugeno sayısal çıktı, Mamdani üyelik kümeleriyle karşılaştırma sağlar; ana hareket kontrolüne bağlı değildir.', '1 m mesafede Sugeno 0,4 m/s. Mesafe arttıkça öneri genellikle artar; güvenlik eşiği ayrı uygulanır.'), ('Performans ve adaptasyon', 'Planlama ile öğrenmeyi aynı koşullarda karşılaştırmak.', 'Adım: hareket sayısı; düğüm: aramada incelenen hücre; seed: rastgelelik başlangıcı; başarı: hedefe erişim.', '10 eğitim farklı rastgele başlangıçlarla tekrarlanır; 100 süre ölçümünün medyanı uç değer etkisini azaltır. Bunlar deney tasarımı seçimleridir.', 'Medyan sıralı ölçümlerin ortasındaki değerdir; uç sürelerden daha az etkilenir. Seed rastgele deneyin başlangıç değeridir. Tek ölçüm yerine tekrar kullanılır; eğitim ve rota süreleri ayrıdır.', 'Yeni duvar sonrası Dijkstra/A* yeniden planlar; eski Q politikası başarısız olabilir. Yeniden eğitim otomatik adaptasyon değildir.')]
+REASONS = [('Matris ve ayrık hareket seçildi.', 'Duvar kontrolü ve dört yönlü hareket için hücre koordinatları yeterlidir.', 'Sürekli kinematik konum ve açının zamanla değişimini, Jacobian ise hareket değişkenlerinin konum ve hıza etkisini modeller. Fiziksel motor ve eklem modeli olmadığı için kullanılmadı.'), ('Dört yönlü ikili sanal sensör seçildi.', 'Komşu hücrede engel olup olmadığını doğrudan göstermek yeterlidir.', 'Kamera görüntü, radar radyo dalgası, GPS konum, IMU ivme ve açısal hız bilgisi sağlar. Bu simülasyonda bunlara ihtiyaç yoktur.'), ('Dört yönlü sanal Lidar seçildi.', 'Engelin yalnız varlığını değil, robot merkezinden duvar yüzeyine uzaklığını gösterir.', 'Gerçek lazer uçuş süresi ve 360 derece tarama modellenmedi; robot dört sabit yönde hareket eder.'), ('Dijkstra seçildi.', 'Bilinen haritada başlangıçtan itibaren en düşük birikmiş maliyeti kullanarak optimal rota bulur.', 'BFS eşit maliyette aynı sonucu verebilir; Dijkstra farklı negatif olmayan maliyetlere genişletilebilir.'), ('A* ve Manhattan seçildi.', 'Birikmiş maliyete hedefe kalan tahmini ekleyerek aramayı hedefe yöneltir.', 'Öklid düz çizgi mesafesidir; çapraz hareket yokken Manhattan daha sıkı bir alt sınırdır. Dijkstra hedef tahmini kullanmaz.'), ('Q-Learning seçildi.', 'Robot ödül ve ceza deneyimlerinden hareket değerlerini öğrenir.', 'Dijkstra ve A* hazır haritadan rota hesaplar; eğitim veya öğrenilmiş politika üretmez.'), ('Gauss ve Bayes ayrı deneylerde seçildi.', 'Gauss ölçüm hatası üretir; Bayes sensör uyarısından sonra engel olasılığını günceller.', 'Ana navigasyonda konum ve duvarlar kesin bilindiği için olasılıksal karar kullanılmadı.'), ('Doğrusal Kalman filtresi seçildi.', 'Koridor deneyinde gürültülü ölçüm ile hareket tahminini birleştirir.', 'EKF doğrusal olmayan modeller içindir; SLAM bilinmeyen harita ve konumu birlikte kestirir. Bu deneyde gerekmez.'), ('Mamdani ve Sugeno seçildi.', 'Mesafeye göre kademeli hız önerileri üretip iki çıkarım yöntemini karşılaştırırız.', 'Tek keskin eşik ani karar değiştirir. Hız önerisi ana robot hareketine bağlanmadı.'), ('Tekrarlı karşılaştırma seçildi.', 'Farklı rastgele eğitimler ve süre medyanı tek ölçüme bağımlılığı azaltır.', 'Tek deneme genellenebilir sonuç vermez; eğitim süresi ile rota süresi ayrı tutulur.')]
 FOLDERS = [('app.py', 'Streamlit ekranları, dersler ve deneyler'), ('environment.py', 'Matris, konum, duvar kontrolü ve hareket'), ('agent.py', 'Planlanan hücreye hareket komutu'), ('sensors.py / lidar.py', 'İkili engel ve mesafe algısı'), ('algorithms/dijkstra.py / astar.py', 'Haritadan rota planlama'), ('algorithms/qlearning.py', 'Ödül ile politika öğrenme'), ('noise.py / kalman.py / fuzzy.py', 'Bağımsız belirsizlik, kestirim ve hız deneyleri'), ('benchmark.py', 'Performans ve yeni engel deneyleri'), ('main.py / .venv', 'Terminal testi / Python sanal ortamı')]
 
 def introduction():
@@ -965,58 +193,515 @@ def introduction():
     st.caption('Gauss, Bayes, Kalman ve bulanık mantık ayrı deneylerdir; ana navigasyona entegre değildir.')
 
 def week_intro(n):
-    title, goal, definition, implementation, reason, interpretation = WEEKS[n-1]
-    st.markdown('**Hedef:** '+goal)
-    st.markdown('**Nedir?** '+definition)
-    st.markdown('**Yöntem ve gerekçe:** '+implementation)
-    st.markdown('**Neden bu yöntem?** '+reason)
-    st.markdown('**Gösterim ve yorum:** '+interpretation)
+    # Açıklamalar development içinde tek yerde sunulur.
+    pass
+
+def trace_search(e, astar=False):
+    import heapq
+    def h(p):
+        return sum(abs(a-b) for a,b in zip(p,e.goal)) if astar else 0
+    start=e.start; costs={start:0}; parents={start:None}; queue=[(h(start),h(start),0,start)]; closed=set(); frames=[]
+    while queue:
+        _,_,g,p=heapq.heappop(queue)
+        if g!=costs[p] or p in closed: continue
+        closed.add(p); candidates=[]
+        if p!=e.goal:
+            for direction,(dr,dc) in e.actions.items():
+                v=(p[0]+dr,p[1]+dc); ng=g+1
+                if not e.is_valid(v):
+                    candidates.append({'Konum':str(v),'g':None,'h':None,('f' if astar else 'Öncelik'):None,'Karar':'Duvar / sınır'}); continue
+                improved=ng<costs.get(v,float('inf'))
+                if improved:
+                    costs[v]=ng; parents[v]=p; heapq.heappush(queue,(ng+h(v),h(v),ng,v))
+                candidates.append({'Konum':str(v),'g':ng,'h':h(v),('f' if astar else 'Öncelik'):ng+h(v),'Karar':'Kuyruğa eklendi / güncellendi' if improved else 'Daha iyi veya eşit yol zaten var'})
+        frontier=sorted((v for v in costs if v not in closed),key=lambda v:(costs[v]+h(v),h(v),costs[v],v))
+        frames.append(dict(current=p,closed=set(closed),frontier=frontier,costs=dict(costs),parents=dict(parents),candidates=candidates))
+        if p==e.goal:
+            path=[]
+            while p is not None: path.append(p); p=parents[p]
+            return path[::-1],frames
+    return [],frames
+
+
+def search_plot(e, frame, path=(), travelled=(), slot=None, astar=False):
+    fig,ax=plt.subplots(figsize=(6,5))
+    ax.imshow((np.array(e.maze)==1).astype(int),cmap='Greys',vmin=0,vmax=1)
+    for group,color,label in [(frame['closed'],'#facc15','İncelenen'),(frame['frontier'],'#fb923c','Bekleyen alternatif')]:
+        for i,(r,c) in enumerate(group):
+            ax.add_patch(plt.Rectangle((c-.46,r-.46),.92,.92,color=color,alpha=.55,label=label if i==0 else None))
+    for (r,c),g in frame['costs'].items():
+        h=abs(r-e.goal[0])+abs(c-e.goal[1])
+        ax.text(c,r-.31,f'g={g}  h={h}' if astar else f'g={g}',fontsize=8,ha='center',zorder=10)
+        if astar: ax.text(c,r+.32,f'f={g+h}',fontsize=9,ha='center',fontweight='bold',zorder=10)
+    for route,color,style,label in [(path,'dodgerblue','--','Planlanan rota'),(travelled,'navy','-','Geçilen yol')]:
+        if route: ax.plot([p[1] for p in route],[p[0] for p in route],color=color,linestyle=style,lw=2.5,label=label)
+    r,c=frame['current']; ax.scatter(c,r,marker='s',facecolors='none',edgecolors='purple',s=300,label='Seçilen düğüm')
+    r,c=e.goal; ax.scatter(c,r,c='green',marker='s',s=110,label='Hedef'); r,c=e.position; ax.scatter(c,r,c='dodgerblue',s=110,label='Robot')
+    ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.4); ax.legend(loc='upper center',bbox_to_anchor=(.5,-.12),ncol=2,fontsize=8); fig.tight_layout()
+    (slot if slot is not None else st).pyplot(fig); plt.close(fig)
+
+
+def search_lesson(e,k,astar):
+    name='A*' if astar else 'Dijkstra'
+    st.info('Robot henüz öğrenmedi. Harita önceden biliniyor; algoritma rotayı hesaplar, robot yalnızca uygular. Arama adımı fiziksel hareket değildir.')
+    st.write('Her açık hücre bir düğüm, komşu hücreler bağlantıdır. Hareket maliyeti 1. '+('A* en küçük f=g+h değerini, eşitlikte daha küçük h değerini seçer.' if astar else 'Dijkstra en küçük g (başlangıçtan birikmiş maliyet) değerini seçer.'))
+    st.caption('Hedef seçilince arama durur; bütün haritayı keşfetmek veya haritalamak zorunda değildir.')
+    path,frames=trace_search(e,astar)
+    if not frames: return
+    st.markdown('#### Arama kararlarını incele')
+    c1,c2,c3=st.columns(3)
+    calc=c1.button('Rotayı hesapla',key=k+'trace_calc'); animate=c2.button('Aramayı oynat',key=k+'trace_anim'); run=c3.button('Robotu çalıştır',key=k+'trace_run')
+    delay=st.slider('Gösterim gecikmesi (s)',.1,1.,.3,key=k+'trace_delay')
+    if calc or animate or run:
+        e.reset(); st.session_state[k+'trace_travelled']=[]
+        st.session_state[k+'trace_idx']=len(frames)
+    idx=st.slider('Arama adımı',1,len(frames),1,key=k+'trace_idx') if len(frames)>1 else 1
+    slot=st.empty(); explanation=st.empty()
+    frame=frames[idx-1]
+    if animate:
+        for i,frame in enumerate(frames):
+            search_plot(e,frame,slot=slot,astar=astar)
+            explanation.write(f'Arama {i+1}: {frame["current"]} seçildi; bekleyen alternatif: {len(frame["frontier"])}'); time.sleep(delay)
+    if run:
+        travelled=[e.start]
+        for target in path[1:]:
+            if not MazeAgent(e).move_to(target): break
+            travelled.append(target); search_plot(e,frames[-1],path,travelled,slot,astar=astar); time.sleep(delay)
+        st.session_state[k+'trace_travelled']=travelled
+    if idx==len(frames):
+        search_plot(e,frame,path,st.session_state.get(k+'trace_travelled',[]),slot,astar=astar)
+    else:
+        original=e.position; e.position=e.start
+        try: search_plot(e,frame,slot=slot,astar=astar)
+        finally: e.position=original
+    g=frame['costs'][frame['current']]; h=sum(abs(a-b) for a,b in zip(frame['current'],e.goal))
+    explanation.write(f'Seçilen düğüm: {frame["current"]} | g={g}'+(f' | h={h} | f={g+h}' if astar else ''))
+    st.caption(f'{name}: {len(frames)} düğüm incelendi; rota {len(path)-1} hareket.' if path else 'Hedefe rota bulunamadı.')
+    st.caption('Komşuların aday maliyetleri aşağıda. Daha düşük maliyet bulunursa kayıt güncellenir; duvarlar elenir.')
+    if frame['candidates']: st.table(frame['candidates'] if astar else [{k:v for k,v in row.items() if k!='h'} for row in frame['candidates']])
+    if frame['frontier']:
+        rows=[]
+        for v in frame['frontier']:
+            g=frame['costs'][v]; h=sum(abs(a-b) for a,b in zip(v,e.goal)) if astar else 0
+            rows.append({'Konum':str(v),'g':g,'h':h,('f' if astar else 'Öncelik'):g+h,'Önceki konum':str(frame['parents'][v])})
+        st.table(rows if astar else [{k:v for k,v in row.items() if k!='h'} for row in rows]); st.write('Bir sonraki seçim: '+str(frame['frontier'][0])+' — en düşük öncelik değerine sahip bekleyen düğüm.')
+    else: st.caption('Bekleyen alternatif yok.')
+    st.caption('Alternatifler arama kuyruğundaki gerçek adaylardır; bütün olası tam rotalar listelenmez.')
+    if astar:
+        rows=[]
+        for label,flag in [('Dijkstra',False),('A*',True)]:
+            p,f=trace_search(e,flag); rows.append({'Algoritma':label,'Adım':len(p)-1 if p else None,'İncelenen düğüm':len(f)})
+        st.table(rows); st.caption('Adım robotun hareket sayısıdır; düğüm arama iş yüküdür. Aynı rota maliyetinde daha az düğüm hedefe yönelik aramanın avantajını gösterir.')
+
+
+DIR_TR = {'up':'Yukarı','down':'Aşağı','left':'Sol','right':'Sağ'}
+
+def live_training(e, episodes):
+    # Same update and random choices as algorithms/qlearning.py; retain actual transitions.
+    q=QLearning(e); logs=[]; original=e.position
+    try:
+        for ep in range(episodes):
+            e.reset(); epsilon=max(.05,.995**ep); total=0; collisions=0; moves=[]
+            for step in range(1,201):
+                s=e.position; a=q.choose_action(s,epsilon); moved=e.move(q.actions[a]); nxt=e.position; done=e.is_goal()
+                reward=100 if done else (-1 if moved else -10); old=float(q.q[s][a]); future=0. if done else float(q.q[nxt].max())
+                new=old+q.alpha*(reward+q.gamma*future-old); q.q[s][a]=new; total+=reward; collisions+=int(not moved)
+                moves.append({'step':step,'s':s,'a':q.actions[a],'next':nxt,'reward':reward,'total':total,'old':old,'future':future,'new':new,'moved':moved})
+                if done: break
+            q.history.append(dict(episode=ep+1,reward=total,steps=step,collisions=collisions,success=int(done),epsilon=epsilon)); logs.append(moves)
+    finally: e.position=original
+    return q,logs
+
+def q_live(e,k):
+    st.write('Robot hazır rota kullanmaz. Ödül ve cezalarla yön seçmeyi öğrenir. Her eğitim turunda başlangıca döner; Q tablosu korunur. Bir tur hedefte veya 200 denemede biter.')
+    ep=st.number_input('Eğitim turu sayısı',1,5000,1000,key=k+'live_ep')
+    if st.button('Eğit',key=k+'live_train'):
+        with st.spinner('Robot öğreniyor...'):
+            st.session_state[k+'live_result']=live_training(e,int(ep))
+            for suffix in ['live_test_result','live_chosen','q_display']:
+                st.session_state.pop(k+suffix,None)
+    result=st.session_state.get(k+'live_result')
+    if result is None:
+        plot_world(e); st.info('Önce eğit. Ardından robotun hareketlerini aynı labirentte izle.'); return
+    q,logs=result; q.env=e
+    chosen=st.number_input('İzlenecek eğitim turu',1,len(logs),1,key=k+'live_chosen') if len(logs)>1 else 1
+    moves=logs[int(chosen)-1]
+    step=st.slider('İzlenecek hareket',1,len(moves),1,key=k+'live_step_'+str(chosen)) if len(moves)>1 else 1
+    c1,c2=st.columns(2)
+    play=c1.button('Eğitim turunu oynat',key=k+'live_play')
+    test=c2.button('Öğrenilen robotu çalıştır',key=k+'live_test')
+    slot=st.empty(); detail=st.empty()
+    def show(records,i,training=True):
+        t=records[i-1]; fig,ax=plt.subplots(figsize=(6,5))
+        ax.imshow((np.array(e.maze)==1).astype(int),cmap='Greys',vmin=0,vmax=1)
+        path=[e.start]+[x['next'] for x in records[:i]]
+        for x in records[:i]:
+            r,c=x['next']
+            if x['reward']==-1:
+                ax.add_patch(plt.Rectangle((c-.46,r-.46),.92,.92,color='#2563eb',alpha=.25))
+            elif x['reward']==-10:
+                dr,dc=e.actions[x['a']]; r,c=x['s']; rr,cc=r+dr,c+dc
+                if 0<=rr<e.rows and 0<=cc<e.cols:
+                    ax.add_patch(plt.Rectangle((cc-.46,rr-.46),.92,.92,color='#dc2626',alpha=.8))
+                    ax.text(cc,rr,'−10',color='white',ha='center',va='center',weight='bold')
+                else:
+                    ax.plot([c,c+dc*.48],[r,r+dr*.48],color='#dc2626',lw=4)
+        ax.plot([p[1] for p in path],[p[0] for p in path],color='#2563eb',lw=2,alpha=.8)
+        r,c=e.goal; ax.add_patch(plt.Rectangle((c-.46,r-.46),.92,.92,color='#16a34a')); ax.text(c,r,'+100',color='white',ha='center',va='center',weight='bold')
+        r,c=t['next']; ax.scatter(c,r,s=240,color='#1d4ed8',edgecolors='white',zorder=5); ax.text(c,r,'R',color='white',ha='center',va='center',zorder=6)
+        if t['reward']==-10:
+            dr,dc=e.actions[t['a']]; ax.annotate('',xy=(c+dc*.47,r+dr*.47),xytext=(c,r),arrowprops=dict(arrowstyle='->',color='#dc2626',lw=3),zorder=7)
+        ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_title(f"{'Eğitim' if training else 'Öğrenilen politika'} | Hareket {i} | Ödül {t['reward']:+d}")
+        fig.tight_layout(); slot.pyplot(fig); plt.close(fig)
+        msg=f"**{t['s']} → {DIR_TR[t['a']]} → {t['next']} | Ödül: {t['reward']:+d}**"
+        if training: msg+=f"\n\nQ: {t['old']:.3f} + {q.alpha:g} × ({t['reward']} + {q.gamma:g} × {t['future']:.3f} − {t['old']:.3f}) = **{t['new']:.3f}**"
+        else: msg+='\n\nEn yüksek Q değerli yön seçildi. Q tablosu değişmedi.'
+        detail.markdown(msg)
+    st.caption('🟢 +100 hedef · 🔴 −10 duvar/sınır (kırmızı ok: reddedilen yön) · 🔵 −1 normal hareket. Yeşil hücre hedefi gösterir; ödül yalnızca ulaşınca verilir.')
+    if test:
+        original=e.position; e.reset(); records=[]; seen={e.position}
+        try:
+            for i in range(200):
+                s=e.position; a=int(np.argmax(q.q[s])); moved=e.move(q.actions[a]); nxt=e.position
+                records.append(dict(s=s,a=q.actions[a],next=nxt,reward=100 if e.is_goal() else (-1 if moved else -10)))
+                show(records,len(records),False); time.sleep(.15)
+                if e.is_goal() or not moved or nxt in seen: break
+                seen.add(nxt)
+        finally: e.position=original
+        st.session_state[k+'live_test_result']=records
+        st.session_state[k+'q_display']=('test',int(chosen),int(step))
+    elif play:
+        for i in range(1,len(moves)+1): show(moves,i); time.sleep(.08)
+        st.session_state[k+'q_display']=('play',int(chosen),int(step))
+    else:
+        mode=st.session_state.get(k+'q_display')
+        if mode==('test',int(chosen),int(step)) and st.session_state.get(k+'live_test_result'):
+            records=st.session_state[k+'live_test_result']; show(records,len(records),False)
+        elif mode==('play',int(chosen),int(step)): show(moves,len(moves))
+        else: show(moves,int(step))
+    st.latex(r'Q(s,a)\leftarrow Q(s,a)+\alpha[r+\gamma\max Q(s\prime,a\prime)-Q(s,a)]')
+    st.caption('Eski Q, anlık ödül ve gelecekteki en iyi Q ile güncellenir. Eğitimden sonra en yüksek Q değerli yön seçilir; yeniden öğrenme yapılmaz.')
+    with st.expander('Eğitim turunun Q güncellemeleri'):
+        st.dataframe([{'Deneme':t['step'],'Konum':str(t['s']),'Yön':DIR_TR[t['a']],'Ödül':t['reward'],'Eski Q':round(t['old'],3),'Yeni Q':round(t['new'],3)} for t in moves])
+    with st.expander('Son Q tablosu',expanded=True):
+        st.dataframe([{'Konum':str((r,c)),**{DIR_TR[a]:round(float(q.q[r,c,i]),3) for i,a in enumerate(q.actions)}} for r in range(e.rows) for c in range(e.cols) if e.is_valid((r,c))])
+        st.caption('Her konumun dört yön değeri eğitim sonunda saklanır. Robot testte bu tablodan en yüksek Q değerini seçer.')
+
+def route_positions(e):
+    return AStar(e).find_path(e.start,e.goal)
+
+def bayes_live(e,k):
+    import math
+    st.markdown('**Tek Lidar, iki yöntem:** Gauss ölçüm hatasını taklit eder. Bayes aynı hatalı mesafeden üretilen uyarının ardından komşu hücrede engel bulunma olasılığını hesaplar. İkinci sensör yok.')
+    st.caption('1 m hücrede komşu engel 0,5 m uzaklıktadır; açık komşuda mesafe en az 1,5 m olur. Bu deneyde ham ölçüm 1 m veya altındaysa uyarı üretilir.')
+    c1,c2=st.columns(2)
+    sigma=c1.slider('Lidar hata düzeyi σ (m)',0.,1.,.2,key=k+'live_sigma')
+    p=c2.slider('Önsel engel olasılığı',.01,.99,.30,key=k+'live_prior',help='Ölçüm gelmeden önce komşu hücrede engel olma tahmini.')
+    direction=st.selectbox('Lidar yönü',list(DIR_TR),format_func=lambda a:DIR_TR[a],key=k+'live_dir')
+    # Calibration model: adjacent wall at .5 m, nearest open case at 1.5 m.
+    def alarm_probability(distance):
+        return float(distance<=1.) if sigma==0 else .5*(1+math.erf((1.-distance)/(sigma*math.sqrt(2))))
+    d=alarm_probability(.5); f=alarm_probability(1.5)
+    st.write(f'Bu hata düzeyinde modelin doğru uyarı olasılığı %{100*d:.2f}, yanlış uyarı olasılığı %{100*f:.2f}.')
+    st.caption('Bu oranlar ayrı ayar değildir: Gauss dağılımından hesaplanır. Kalibrasyon örneği engel için 0,5 m, açık komşu için en yakın olası engel 1,5 m kabul eder. Daha uzak açık hücrelerde yanlış uyarı olasılığı daha düşüktür.')
+    path=route_positions(e)
+    if not path: st.warning('Rota bulunamadı.'); return
+    rng=np.random.default_rng(42); errors=rng.normal(0,sigma,len(path)); rows=[]
+    for i,pos in enumerate(path):
+        e.position=pos; truth=VirtualLidar(e).read()[direction]; blocked=truth<=.5; raw=truth+errors[i]; alarm=bool(raw<=1.)
+        a,b=(d,f) if alarm else (1-d,1-f); den=p*a+(1-p)*b; post=p*a/den if den else None
+        rows.append({'Adım':i,'Konum':str(pos),'Gerçek mesafe':round(truth,3),'Ham ölçüm':round(raw,3),'Gerçek engel':bool(blocked),'Uyarı':alarm,'Sonuç':('Doğru uyarı' if blocked else 'Yanlış uyarı') if alarm else ('Kaçırılan engel' if blocked else 'Doğru açık'),'Posterior (%)':round(100*post,2) if post is not None else None})
+    def show(i,slot,info):
+        row=rows[i]; e.position=path[i]; r,c=e.position; dr,dc=e.actions[direction]; truth=VirtualLidar(e).read()[direction]; raw=truth+errors[i]
+        fig,ax=plt.subplots(figsize=(7,5)); ax.imshow((np.array(e.maze)==1).astype(int),cmap='Greys',vmin=0,vmax=1)
+        ax.plot([v[1] for v in path[:i+1]],[v[0] for v in path[:i+1]],color='royalblue',lw=2,alpha=.5)
+        ax.plot([c,c+dc*truth],[r,r+dr*truth],color='green',lw=4,label='Gerçek mesafe')
+        ax.plot([c,c+dc*max(0,raw)],[r,r+dr*max(0,raw)],color='darkorange',lw=2,ls='--',marker='.',label='Ham Lidar ölçümü')
+        ax.scatter(c,r,c='royalblue',s=150,zorder=5); ax.scatter(e.goal[1],e.goal[0],c='green',marker='s',s=100)
+        ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xlim(-.5,e.cols-.5); ax.set_ylim(e.rows-.5,-.5)
+        ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.4)
+        ax.set_title(f"Adım {i} | {DIR_TR[direction]} | {row['Sonuç']}\nGerçek: {truth:.2f} m | Ham: {raw:.2f} m | Önsel: %{100*p:.1f} → Posterior: %{row['Posterior (%)'] if row['Posterior (%)'] is not None else 'tanımsız'}",fontsize=10,color='firebrick' if row['Sonuç'] in ('Yanlış uyarı','Kaçırılan engel') else 'darkgreen')
+        ax.legend(loc='upper center',bbox_to_anchor=(.5,-.08),fontsize=9); fig.tight_layout(); slot.pyplot(fig); plt.close(fig)
+        with info.container():
+            st.json(row,expanded=True)
+            st.write(f"Ham ölçüm {'≤' if row['Uyarı'] else '>'} 1 m: {'uyarı var' if row['Uyarı'] else 'uyarı yok'}. Bayes, bu kanıtla %{100*p:.1f} olan önsel tahmini %{row['Posterior (%)']} olarak günceller.")
+            if raw<0: st.caption('Negatif ham ölçüm fiziksel değildir; ışın çiziminde sıfıra kırpılır.')
+    state_key=k+'bayes_player'
+    if state_key not in st.session_state:
+        st.session_state[state_key]={'index':0,'running':False,'next_at':0.}
+    state=st.session_state[state_key]
+    state['index']=min(state['index'],len(path)-1)
+    interval=st.slider('Hareket süresi (saniye / adım)',.5,3.,1.,.5,key=k+'bayes_interval')
+    fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
+    def player():
+        c1,c2,c3,c4=st.columns(4)
+        if c1.button('▶ Başlat / Devam et',key=k+'bayes_start',disabled=state['running'] or state['index']==len(path)-1):
+            state['running']=True; state['next_at']=time.monotonic()+interval
+        if c2.button('⏸ Duraklat',key=k+'bayes_pause',disabled=not state['running']):
+            state['running']=False
+        if c3.button('↺ Sıfırla',key=k+'bayes_reset'):
+            state.update(index=0,running=False,next_at=0.)
+        if c4.button('Sonraki adım',key=k+'bayes_next',disabled=state['running'] or state['index']==len(path)-1):
+            state['index']=min(state['index']+1,len(path)-1)
+        if state['running'] and time.monotonic()>=state['next_at']:
+            state['index']=min(state['index']+1,len(path)-1)
+            state['next_at']=time.monotonic()+interval
+        if state['index']==len(path)-1: state['running']=False
+        st.caption(f"Adım {state['index']} / {len(path)-1} — "+('Hareket ediyor' if state['running'] else 'Hedefe ulaştı' if state['index']==len(path)-1 else 'Duraklatıldı / hazır'))
+        show(state['index'],st.empty(),st.empty())
+    if fragment is not None:
+        fragment(run_every=.25)(player)()
+    else:
+        st.warning('Otomatik oynatma için Streamlit 1.37 veya üzeri gerekir. Sonraki adım ile manuel inceleyebilirsiniz.')
+        state['running']=False
+        player()
+    st.info('Gauss hata üretir, Bayes uyarının güvenilirliğini hesaplar. Gerçek mesafe ve engel yalnızca simülasyonun doğrulama bilgisidir. Her konumda aynı önsel kullanılır; rota A* ile sabittir, Bayes henüz hareket kararını değiştirmez.')
+
+def kalman_live(e,k):
+    st.markdown('**Amaç:** Robotun hareket komutundan beklediği konum ile gürültülü konum ölçümünü birleştirerek daha güvenilir bir konum kestirimi üretmek.')
+    c1,c2=st.columns(2)
+    r=c1.slider('Konum ölçüm gürültüsü σ (m)',.1,2.,.5,key=k+'live_r',help='Artarsa sensöre daha az güvenilir.')
+    q=c2.slider('Hareket modeli belirsizliği σ (m)',.01,1.,.2,key=k+'live_q',help='Artarsa hareket tahminine daha az güvenilir.')
+    path=route_positions(e)
+    if not path: st.warning('Rota bulunamadı.'); return
+    truth=np.array(path,dtype=float); z=truth+np.random.default_rng(42).normal(0,r,truth.shape)
+    x=truth[0].copy(); P=np.ones(2); estimates=[]; gains=[]; predictions=[]; variances=[]
+    for i in range(len(path)):
+        if i: x=x+truth[i]-truth[i-1]; P=P+q*q
+        predictions.append(x.copy()); variances.append(P.copy()); K=P/(P+r*r); x=x+K*(z[i]-x); P=(1-K)*P; estimates.append(x.copy()); gains.append(K.copy())
+    estimates=np.array(estimates); predictions=np.array(predictions)
+    raw=np.linalg.norm(z-truth,axis=1); filtered=np.linalg.norm(estimates-truth,axis=1)
+    state=st.session_state.setdefault(k+'kalman_player',{'index':0,'running':False,'next_at':0.})
+    state['index']=min(state['index'],len(path)-1)
+    interval=st.slider('Hareket süresi (saniye / adım)',.5,3.,1.,.5,key=k+'kalman_interval')
+    def show(i):
+        e.position=path[i]; fig,ax=plt.subplots(figsize=(7,5)); ax.imshow((np.array(e.maze)==1).astype(int),cmap='Greys',vmin=0,vmax=1)
+        ax.plot(truth[:,1],truth[:,0],color='royalblue',ls=':',alpha=.3,label='Planlanan rota')
+        for arr,color,marker,label,style in [(truth,'royalblue','o','Gerçek konum','-'),(z,'firebrick','x','Ham ölçüm','--'),(predictions,'darkorange','D','Hareket tahmini',':'),(estimates,'seagreen','^','Kalman kestirimi','-')]:
+            ax.plot(arr[:i+1,1],arr[:i+1,0],color=color,marker=marker,ls=style,lw=2,ms=4,label=label)
+            ax.scatter(arr[i,1],arr[i,0],color=color,marker=marker,s=85,zorder=6)
+        ax.scatter(e.goal[1],e.goal[0],marker='s',facecolors='none',edgecolors='green',s=180,lw=2,label='Hedef')
+        allpts=np.vstack([truth,z,predictions,estimates]); ax.set_xlim(min(-.5,allpts[:,1].min()-.2),max(e.cols-.5,allpts[:,1].max()+.2)); ax.set_ylim(max(e.rows-.5,allpts[:,0].max()+.2),min(-.5,allpts[:,0].min()-.2))
+        ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.35); ax.set_xlabel('Sütun (m)'); ax.set_ylabel('Satır (m)'); ax.set_title(f'Adım {i} / {len(path)-1}'); ax.legend(loc='upper center',bbox_to_anchor=(.5,-.12),ncol=2,fontsize=8); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
+        st.table([{'Bilgi':label,'Konum (satır, sütun) m':f'({v[0]:.3f}, {v[1]:.3f})','Anlamı':desc} for label,v,desc in [('Gerçek',truth[i],'Simülasyonun doğru konumu'),('Ham ölçüm',z[i],'Sensörün hatalı konum bilgisi'),('Hareket tahmini',predictions[i],'Ölçüm gelmeden beklenen konum'),('Kalman',estimates[i],'Ölçümle düzeltilmiş tahmin')]])
+        a,b=st.columns(2); a.metric('Bu adımda ham hata',f'{raw[i]:.3f} m'); b.metric('Bu adımda Kalman hatası',f'{filtered[i]:.3f} m')
+        K=float(gains[i][0]); st.write(f'**Kalman kazancı: {K:.3f}** — ölçüm ile hareket tahmini arasındaki farkın %{100*K:.1f} kadarı düzeltmeye katılır.')
+        st.progress(K,text=f'Ölçüme verilen ağırlık: %{100*K:.1f} | Tahmine: %{100*(1-K):.1f}')
+        with st.expander('Kalman hesabı nasıl yapıldı?',expanded=True):
+            st.write('1. Hareket tahmini yapılır. 2. Sensör ölçümü alınır. 3. Belirsizliklerden kazanç hesaplanır. 4. Ölçüm ile tahmin arasındaki farkın bir kısmı tahmine eklenir.')
+            st.latex(r'K=\frac{P^-}{P^-+R}')
+            st.write(f'Tahmin varyansı P⁻ = {variances[i][0]:.4f} m²; ölçüm varyansı R = {r*r:.4f} m². Kazanç = {K:.3f}.')
+            st.latex(r'\hat x=\hat x^-+K(z-\hat x^-)')
+            for j,label in enumerate(['Satır','Sütun']): st.write(f'{label}: {predictions[i,j]:.3f} + {gains[i][j]:.3f} × ({z[i,j]:.3f} − {predictions[i,j]:.3f}) = {estimates[i,j]:.3f} m')
+        st.caption('Bu adımda '+('Kalman gerçek konuma daha yakın.' if filtered[i]<raw[i] else 'Kalman ham ölçümden daha yakın değil. Filtre her adımda iyileşme garanti etmez.'))
+    def player():
+        c1,c2,c3,c4=st.columns(4)
+        if c1.button('▶ Başlat / Devam',key=k+'kalman_start',disabled=state['running'] or state['index']==len(path)-1): state.update(running=True,next_at=time.monotonic()+interval)
+        if c2.button('⏸ Duraklat',key=k+'kalman_pause',disabled=not state['running']): state['running']=False
+        if c3.button('↺ Sıfırla',key=k+'kalman_reset'): state.update(index=0,running=False,next_at=0.)
+        if c4.button('Sonraki adım',key=k+'kalman_next',disabled=state['running'] or state['index']==len(path)-1): state['index']+=1
+        if state['running'] and time.monotonic()>=state['next_at']: state['index']=min(state['index']+1,len(path)-1); state['next_at']=time.monotonic()+interval
+        if state['index']==len(path)-1: state['running']=False
+        show(state['index'])
+    fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
+    if fragment is not None: fragment(run_every=.25)(player)()
+    else: state['running']=False; st.caption('Otomatik oynatma için Streamlit 1.37+ gerekir.'); player()
+    a=float(np.sqrt(np.mean(raw**2))); b=float(np.sqrt(np.mean(filtered**2)))
+    st.markdown('**Tüm rota boyunca konum hatası (RMSE)**'); c1,c2=st.columns(2); c1.metric('Ham ölçüm',f'{a:.3f} m'); c2.metric('Kalman',f'{b:.3f} m'); st.write(f'RMSE gerçek konumdan sapmanın genel ölçüsüdür; düşük olması daha iyidir. Bu deneyde hata '+(f'%{100*(a-b)/a:.1f} azaldı.' if b<a else 'azalmadı.'))
+    st.info('Konum ölçümü yapaydır; Lidar mesafesi değildir. Hareket komutu doğru biliniyor varsayılır. Kalman kestirimi rota kararını değiştirmez; hatalı kestirim duvar içine düşebilir.')
+
+def fuzzy_live(e,k):
+    st.write('A* yönü belirler; Lidar ilerleme yönündeki duvar mesafesini ölçer; bulanık mantık bu mesafeye göre hız seçer. Bu deney Bayes veya Kalman çıktısını kullanmaz.')
+    method=st.radio('Hız kontrol yöntemi',['Sugeno','Mamdani'],horizontal=True,key=k+'live_method')
+    path=route_positions(e)
+    if len(path)<2: st.warning('İlerlenecek rota yok.'); return
+    rows=[]
+    for s,t in zip(path,path[1:]):
+        e.position=s; a=next(a for a,v in e.actions.items() if v==(t[0]-s[0],t[1]-s[1])); d=VirtualLidar(e).read()[a]; speed=safe_speed(d,method)
+        rows.append((a,d,speed))
+    state=st.session_state.setdefault(k+'fuzzy_player',{'index':0,'running':False,'next_at':0.,'method':method})
+    if state['method']!=method: state.update(index=0,running=False,next_at=0.,method=method)
+    state['index']=min(state['index'],len(path)-1)
+    def duration(i): return 1/rows[i][2] if rows[i][2]>0 else float('inf')
+    def calculations(d):
+        w=memberships(d); v,x,agg=mamdani(d)
+        st.markdown('**Sugeno — ağırlıklı ortalama**')
+        st.write(f'({w[0]:.2f} × 0,2 + {w[1]:.2f} × 0,6 + {w[2]:.2f} × 1) / {sum(w):.2f} = **{sugeno(d):.3f} m/s**')
+        st.caption('0,2 / 0,6 / 1 m/s bizim belirlediğimiz referans hızlardır. Robot bunları öğrenmez; Lidar mesafesinden hesapladığı üyeliklerle ağırlıklı ortalama alarak anlık hızını belirler.')
+        st.write(f'**Üyeliklerin kaynağı:** d = {d:.2f} m. Yakın = max(0, min(1, 1,5 − d)) = {w[0]:.2f}; orta = max(0, 1 − |d − 1,5|) = {w[1]:.2f}; uzak = max(0, min(1, d − 1,5)) = {w[2]:.2f}. 1,5 m üyelik fonksiyonlarının bizim seçtiğimiz merkezidir.')
+        if d<=.5: st.info('Bu hesaplar hız önerisidir. Güvenlik kuralı nedeniyle uygulanan hız 0 m/s olur.')
+        st.markdown('**Mamdani — alanın ağırlık merkezi**')
+        sets=np.maximum(0,1-np.abs(x[None,:]-np.array([.2,.6,1.])[:,None])/.4)
+        fig,ax=plt.subplots(figsize=(6,2.3))
+        for j,(label,color) in enumerate(zip(['Yakın','Orta','Uzak'],['firebrick','darkorange','seagreen'])):
+            ax.plot(x,sets[j],color=color,alpha=.5,ls='--',label=label); ax.plot(x,np.minimum(w[j],sets[j]),color=color,lw=1.5)
+        ax.fill_between(x,agg,color='royalblue',alpha=.2); ax.axvline(v,color='royalblue',lw=2,label=f'Merkez {v:.3f}'); ax.set(xlabel='Hız (m/s)',ylabel='Üyelik',ylim=(0,1.05)); ax.legend(fontsize=7,ncol=2); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
+        st.write(f'Birleşik üyelik alanı: Σ(v × μ) / Σμ = {float(x@agg):.3f} / {float(agg.sum()):.3f} = **{v:.3f} m/s**')
+        st.write('**Mamdani nasıl hesaplıyor?** Her hız kümesi ilgili üyelik değeriyle kesilir. Aynı hız noktasında en büyük üyelik alınır. Birleşik alanın ağırlık merkezi robotun hız önerisidir.')
+        st.caption('Kesikli çizgiler başlangıç hız kümeleri, düz renkli çizgiler kesilmiş kümeler, mavi alan birleşik üyelik, dikey mavi çizgi hesaplanan hızdır. Yatay eksen hız (m/s), dikey eksen üyelik derecesidir (0–1).')
+        st.markdown('**Sayısal hesaplama çözünürlüğü**')
+        count=len(x); spacing=float(x[1]-x[0])
+        c1,c2,c3=st.columns(3)
+        c1.metric('Hız aralığı',f'{x[0]:g}–{x[-1]:g} m/s'); c2.metric('Örnek nokta sayısı',str(count)); c3.metric('Noktalar arası fark',f'{spacing:.3f} m/s')
+        st.write(f'0 ile 1 m/s arasındaki hız ekseni {count} noktaya ayrılır (uçlar dahil). Örneğin 0,000; 0,001; 0,002; …; 1,000 m/s. Her noktada birleşik üyelik hesaplanır. Σ(v × μ) hız ile üyeliğin çarpımlarının toplamı, Σμ ise üyeliklerin toplamıdır. Bu iki toplamın oranı hız önerisini verir.')
+        st.caption('1001 bir kural, eğitim turu veya sensör ölçümü sayısı değildir. Hesaplama çözünürlüğünü biz seçtik; daha sık örnekleme ağırlık merkezi yaklaşımını genellikle iyileştirir. Robot bu değeri öğrenmez.')
+    def show(i):
+        e.position=path[i]; fig,ax=plt.subplots(figsize=(6,4.5)); ax.imshow((np.array(e.maze)==1).astype(int),cmap='Greys',vmin=0,vmax=1)
+        p=np.array(path); ax.plot(p[:,1],p[:,0],':',color='royalblue',alpha=.4,label='Planlanan rota'); ax.plot(p[:i+1,1],p[:i+1,0],color='royalblue',lw=3,label='İzlenen yol'); r,c=path[i]; ax.scatter(c,r,s=130,color='royalblue',edgecolors='white',zorder=5); ax.scatter(e.goal[1],e.goal[0],s=150,marker='s',facecolors='none',edgecolors='green',lw=2)
+        if i<len(rows):
+            a,d,speed=rows[i]; dr,dc=e.actions[a]; ax.plot([c,c+dc*d],[r,r+dr*d],color='darkorange',lw=3,ls='--',label=f'Lidar {d:.2f} m'); ax.set_title(f'Adım {i+1}: {speed:.3f} m/s')
+        else: ax.set_title('Hedefe ulaşıldı')
+        ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.3); ax.legend(loc='upper center',bbox_to_anchor=(.5,-.08),fontsize=8); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
+        if i==len(rows): st.success('Hedefe ulaşıldı.'); return
+        a,d,speed=rows[i]; w=memberships(d); c1,c2,c3=st.columns(3); c1.metric('Lidar mesafesi',f'{d:.2f} m'); c2.metric('Uygulanan hız',f'{speed:.3f} m/s'); c3.metric('1 m hareket süresi',f'{1/speed:.2f} s' if speed else 'Durdu')
+        for label,value in zip(['Yakın','Orta','Uzak'],w): st.progress(float(value),text=f'{label}: {value:.2f}')
+        if not speed: st.warning('Güvenlik duruşu: mesafe 0,5 m veya altında.')
+        with st.expander('Bu adımın Sugeno ve Mamdani hesabı',expanded=True): calculations(d)
+    def player():
+        i=state['index']; c1,c2,c3,c4=st.columns(4)
+        if c1.button('▶ Başlat / Devam',key=k+'fstart',disabled=state['running'] or i==len(rows)): state.update(running=True,next_at=time.monotonic()+duration(i))
+        if c2.button('⏸ Duraklat',key=k+'fpause',disabled=not state['running']): state['running']=False
+        if c3.button('↺ Sıfırla',key=k+'freset'): state.update(index=0,running=False,next_at=0.)
+        if c4.button('Sonraki adım',key=k+'fnext',disabled=state['running'] or i==len(rows)) and rows[i][2]>0: state['index']+=1
+        i=state['index']
+        if state['running'] and i<len(rows):
+            if rows[i][2]<=0: state['running']=False
+            elif time.monotonic()>=state['next_at']:
+                state['index']+=1; i=state['index']; state['next_at']=time.monotonic()+duration(i) if i<len(rows) else 0.
+        if state['index']==len(rows): state['running']=False
+        show(state['index'])
+    fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
+    if fragment: fragment(run_every=.25)(player)()
+    else: state['running']=False; st.caption('Otomatik oynatma için Streamlit 1.37+ gerekir.'); player()
+    with st.expander('Bağımsız hesap örneği — mesafeyi değiştir'):
+        st.caption('Aynı algoritmalar çalışır; burada mesafeyi kullanıcı seçer ve robot hareket etmez. Labirentte ise mesafeyi Lidar belirler ve seçilen yöntem hareket süresini hesaplar.')
+        d=st.slider('Örnek Lidar mesafesi (m)',.5,4.,2.,.1,key=k+'fexample'); calculations(d)
+    st.caption('Hız, hücreler arasındaki bekleme süresini belirler. Fiziksel motor modeli yoktur; güvenlik kuralı 0,5 m ve altında durdurur.')
+
+PROGRESS = [
+('Manuel hareket','Henüz karar veya öğrenme yok. Ok tuşu hareketi belirler.'),
+('Engel algılama','Dört komşu hücre okunur; robot hâlâ manuel hareket eder.'),
+('Mesafe algılama','Lidar duvar uzaklığını gösterir; öğrenme henüz yok.'),
+('Otonom planlama','Dijkstra hazır haritadan rota çıkarır; deneyim saklamaz.'),
+('Hedefe yönelik planlama','A* hedef tahminiyle arar; Q tablosu yoktur.'),
+('Deneyimden öğrenme','Q tablosu ödül ve ceza ile güncellenir; eğitim sonrası yönleri kendisi seçer.'),
+('Belirsiz algı deneyi','Gauss ve Bayes sensör hatasını değerlendirir; öğrenilmiş politika değişmez.'),
+('Konum kestirimi deneyi','Kalman konum hatasını azaltmaya çalışır; Q tablosunu değiştirmez.'),
+('Hız kontrolü deneyi','Bulanık mantık A* rotasında hızı değiştirir; yeni yön öğrenmez.'),
+('Adaptasyon testi','Eski Q politikası yeni duvarda sınanır; yeniden eğitimle yeni deneyim kazanır.')]
+
+CAPABILITIES = [
+('Henüz hareket bile yok.', 'Ortam sınır ve duvar kontrolü yapar. Kullanıcı yön verir; robot yalnızca geçerli komutu uygular.', 'environment.py → move(action) → is_valid(target): sınır kontrolü ve maze[row][col] != 1. Geçersizse konum değişmez.', 'Manuel', 'Yok', 'Sensör yok; ortamın hareketi reddetmesi algılama değildir.'),
+('Hafta 01: engel ancak hareket denendiğinde bildirilir.', 'Hareket etmeden dört komşu hücreyi okuyabilir.', 'sensors.py → VirtualSensor.read() → her yön için is_valid(target). 0 açık, 1 duvar veya sınır.', 'Manuel', 'Yok', 'Aynı ortam bilgisi bu kez hareketten önce sensör çıktısına dönüşür. Uzaklık ölçülmez.'),
+('Hafta 02: sadece bitişik hücre açık mı kapalı mı bilinir.', 'Her yönde ilk engelin yüzeyine kadar mesafe ölçer.', 'lidar.py → VirtualLidar.measure(): ışın boyunca hücreleri sayar; (steps − 0.5) × hücre boyu. Dört yönlü ideal sanal ölçüm.', 'Manuel', 'Yok', 'İki açık yönün mesafesi farklı olabilir. Lidar bunu ayırır; henüz yön seçmez.'),
+('Hafta 03: çevre bilgisi var ama kullanıcı yön seçiyor.', 'Bilinen haritadan en düşük maliyetli rotayı çıkarıp uygular.', 'algorithms/dijkstra.py → find_path; komşuların g maliyetleri güncellenir; MazeAgent.move_to ile rota uygulanır.', 'Otonom rota — Dijkstra', 'Yok', 'Sensör ışınlarından harita oluşturmaz; hazır haritayı kullanır. Her adım için kullanıcı gerekmez.'),
+('Hafta 04: arama hedefe uzaklığı dikkate almaz.', 'g + h ile hedefe yönelik arama yapar.', 'algorithms/astar.py → find_path; Manhattan h, f=g+h; en düşük f öncelikli. Robot planlanan rotayı uygular.', 'Otonom rota — A*', 'Yok', 'Aynı en kısa maliyeti daha az düğüm inceleyerek bulabilir. Öğrenilmiş politika yok.'),
+('Hafta 05: her rota haritadan hesaplanır; deneyim saklanmaz.', 'Ödül ve ceza ile yön değerlerini öğrenir, testte Q tablosundan yön seçer.', 'Q-Learning → konum, eylem, ödül, yeni konum → Q güncellemesi; testte argmax Q. Engel kontrolü ortamda yapılır.', 'Otonom politika — eğitim sonrası', 'Var: eğitim sırasında', '1000 episode ayrı eğitim turlarıdır. Testte Q sabit kalır; sensör mesafesi Q durumuna dahil değildir.'),
+('Hafta 06: ideal ortam ve kesin konum varsayımı.', 'Gürültülü Lidar mesafesi ve bu mesafeden üretilen engel uyarısının güvenilirliğini değerlendirir.', 'noise.py → Gauss mesafe hatası; Bayes → önsel ve uyarı olasılıklarından posterior. A* rotası üzerinde deney.', 'Otonom rota — A* deneyinde', 'Yeni öğrenme yok', 'Gauss hata üretir, Bayes uyarıyı değerlendirir; ikisi de Q politikasını veya rotayı değiştirmez.'),
+('Hafta 07: sensör hatası incelenir fakat konum kestirimi yok.', 'Hareket tahmini ile gürültülü konum ölçümünü birleştirir.', 'Kalman tahmin ve düzeltme adımları; gerçek, ham ve kestirilen konum ile RMSE karşılaştırılır.', 'Otonom rota — A* deneyinde', 'Yeni öğrenme yok', 'Kestirim hatasını azaltmaya çalışır; kestirilen konum ana rota kararına geri beslenmez.'),
+('Hafta 08: rota var ancak hız mesafeye göre ayarlanmıyor.', 'İlerleme yönündeki Lidar mesafesinden otomatik hız seçer.', 'fuzzy.py → memberships → Sugeno / Mamdani → safe_speed; hareket süresi = mesafe / hız.', 'Otonom rota ve hız — deneyde', 'Yeni öğrenme yok', 'A* yönü, bulanık mantık hızı belirler. Ana Q politikası değişmez; fiziksel motor modeli yok.'),
+('Hafta 09: ortam değişince eski öğrenilmiş politikanın başarısı bilinmiyor.', 'Yeni engelde eski Q politikasını sınar ve yeniden eğitimle uyumu ölçer.', 'QLearning.train → eski Q; yeni duvar → sabit politika testi → yeniden train → yeni test; benchmark.py karşılaştırması.', 'Otonom politika — testte', 'Var: yeniden eğitimde', 'Yeni duvar otomatik eğitim başlatmaz; deney kullanıcı tarafından başlatılır. Başarı ölçülür, garanti edilmez.')]
+
+TEACHER_EXPLANATIONS = [
+    'İlk hafta robotun ortamını ve hareket kurallarını oluşturduk. Ben yön komutu veriyorum; environment.py hedef hücreyi kontrol ediyor. Duvar veya sınır varsa hareket reddediliyor. Bu sensör algılaması değil, ortam kuralıdır. Robot henüz kendi yönünü seçemiyor.',
+    'Önceki hafta engel ancak hareket denendiğinde ortaya çıkıyordu. Şimdi VirtualSensor.read() ile hareketten önce dört komşuyu okuyabiliyoruz: 0 açık, 1 engel. Robot çevresini algılıyor ama yönü hâlâ ben seçiyorum. Mesafe bilgisi henüz yok.',
+    'İkili sensör sadece komşunun açık olup olmadığını söylüyordu. Sanal Lidar dört yönde ilk duvara kadar hücreleri sayarak metre cinsinden uzaklık hesaplıyor. Böylece iki açık yönün uzaklığını ayırt edebiliyoruz. Robot henüz kendi rotasını seçmiyor.',
+    'Önceki haftalarda yönleri ben veriyordum. Dijkstra ile robot bilinen haritadan en düşük maliyetli rotayı hesaplayıp kendisi uyguluyor. Ben yalnızca görevi başlatıyorum. Bu ilk otonom hareket aşamamız; sensörlerden harita çıkarmıyor ve deneyimden öğrenmiyor.',
+    'Dijkstra birikmiş maliyeti kullanıyordu. A* buna Manhattan hedef tahminini ekliyor ve en küçük f=g+h değerini seçiyor. Robot manuel yön komutu olmadan hedefe gidiyor; aynı rota maliyetini daha az düğüm inceleyerek bulabilir. Henüz deneyimlerinden öğrenmiyor.',
+    'A* her seferinde haritadan rota hesaplıyordu. Q-Learning ise hedefe +100, engele −10, normal harekete −1 ödül vererek yön değerlerini öğreniyor. Her episode başında konum sıfırlanıyor ama Q tablosu korunuyor. Eğitim sonrası robot en yüksek Q değerli yönü kendisi seçiyor; testte tablo değişmiyor.',
+    'Önceki deneylerde ortam bilgisi hatasızdı. Gauss ile Lidar mesafesine yapay hata ekliyoruz; Bayes ile aynı Lidar ölçümünün uyarısının ardından engel olasılığını güncelliyoruz. Robot A* rotasında otomatik ilerliyor fakat bu ölçümler rotayı veya Q tablosunu değiştirmiyor.',
+    'Önceki hafta ölçüm belirsizliğini inceledik. Şimdi hareket tahmini ile gürültülü konum ölçümünü Kalman filtresinde birleştiriyoruz. Gerçek, ham ve kestirilen konumu karşılaştırıp RMSE ile hatayı ölçüyoruz. Bu ayrı deneyde kestirim henüz rota kararına geri beslenmiyor.',
+    'Önceki haftalarda rota üzerinde hız kararı yoktu. Şimdi Lidar mesafesinin yakın, orta ve uzak üyeliklerinden Sugeno veya Mamdani ile hız üretiyoruz. A* yönü, bulanık mantık animasyon hızını belirliyor. Bu yeni bir öğrenme değil, kurala dayalı otomatik kontroldür.',
+    'Robotun öğrendiği politikanın ortam değişince işe yarayıp yaramadığını test ediyoruz. Yeni duvar ekleyip eski Q tablosunu değiştirmeden deniyoruz; sonra yeniden eğitim başlatıp sonucu karşılaştırıyoruz. Robot yönleri kendi seçiyor fakat yeniden eğitimi kullanıcı başlatıyor. Adaptasyonu başarı ve deneme sayısıyla ölçüyoruz.'
+]
+
+WEEK_SUMMARY = [
+    ('Labirentte hareket etme ve geçerli konumda kalma.', 'Matris: 0 açık, 1 duvar, 2 başlangıç, 3 hedef. Konum (satır, sütun); move() ve is_valid() hedef hücreyi kontrol eder.', 'Dört yönlü ayrık hareket yeterli; fiziksel motor ve eklem olmadığı için sürekli kinematik ve Jacobian gerekmez.', 'Robot henüz çevresini algılamaz. Duvara geçişi ortam engeller; sonraki hafta hareket öncesi algılama eklenir.'),
+    ('Hareket etmeden önce dört komşudaki engeli algılama.', 'VirtualSensor.read() her komşuyu is_valid() ile okur: 0 açık, 1 engel veya sınır.', 'İkili sensör komşu engel bilgisi için yeterli; kamera, radar, GPS ve IMU gerekmez.', 'Hafta 01 ortam hareketi reddediyordu; şimdi robot önceden bilgi alıyor. Yön hâlâ manuel, mesafe bilinmiyor.'),
+    ('Engelin yalnızca varlığını değil, uzaklığını da ölçme.', 'VirtualLidar.measure() dört yönde ilk engele kadar hücre sayar. Mesafe = (hücre sayısı − 0,5) × hücre boyu.', 'Dört yönlü sanal Lidar yeterli; gerçek lazer uçuş süresi ve 360° tarama modellenmez.', 'İkili sensör iki açık yönü ayıramazken Lidar uzaklıklarını ayırır. Robot henüz yönünü kendi seçmez.'),
+    ('Manuel yön komutu olmadan kendi rotasını hesaplayıp uygulama.', 'Dijkstra en küçük birikmiş g maliyetini seçer; her hareket 1 maliyetlidir. MazeAgent planlanan hücrelere ilerler.', 'Bilinen haritada optimal rota sağlar; BFS eşit maliyette yeterli olsa da Dijkstra farklı pozitif maliyetlere genişletilebilir.', 'Otonom hareket ilk kez başlar. Hazır harita kullanılır; sensörlerden harita çıkarılmaz ve deneyimden öğrenme yoktur.'),
+    ('Hedefe yönelik daha verimli rota arama.', 'A* en küçük f=g+h değerini seçer. g birikmiş maliyet, h Manhattan hedef uzaklığı tahminidir.', 'Çapraz hareket olmadığı için Manhattan uygundur; Dijkstra hedef tahmini kullanmaz, Öklid daha gevşek bir alt sınırdır.', 'Robot zaten otonomdu; şimdi arama verimliliği gelişiyor. Aynı optimal maliyet daha az düğümle bulunabilir; henüz öğrenme yok.'),
+    ('Ödül ve ceza deneyimlerinden kendi hareket politikasını öğrenme.', 'Q-Learning konum ve yön değerlerini günceller: hedef +100, engel −10, normal hareket −1. Her episode konumu sıfırlar, Q tablosunu korur.', 'A* ve Dijkstra hazır haritadan planlar; Q-Learning deneyimlerden öğrenir. Testte en yüksek Q değerli yön seçilir.', 'Gerçek öğrenme bu hafta başlar. Eğitim sonrası testte Q sabittir; Lidar ölçümleri Q durumuna dahil değildir.'),
+    ('Hatalı sensör ölçümlerini ve engel uyarısının güvenilirliğini değerlendirme.', 'Gauss Lidar mesafesine yapay hata ekler; Bayes aynı Lidar ölçümünden üretilen uyarıyla engel olasılığını günceller.', 'İdeal sensör hatasızdır; gerçekçi belirsizliği incelemek için bu iki farklı yöntem kullanılır.', 'A* rotasında ayrı deney yapılır. Gauss hatayı düzeltmez; Bayes rotayı veya Q tablosunu değiştirmez.'),
+    ('Gürültülü konum ölçümünden daha güvenilir konum kestirimi üretmeye çalışma.', 'Kalman hareket tahmini ile ölçümü birleştirir. Gerçek, ham ve kestirilen konum RMSE ile karşılaştırılır.', 'Doğrusal deney modeli için Kalman yeterli; EKF doğrusal olmayan modeller, SLAM bilinmeyen harita ve konum içindir.', 'Önceki hafta hata incelendi; şimdi konum hatası azaltılmaya çalışılır. Kestirim henüz rota kararına geri beslenmez.'),
+    ('Engel mesafesine göre otomatik hız ayarlama.', 'Lidar mesafesi yakın, orta, uzak üyeliklerine çevrilir. Sugeno ağırlıklı ortalama, Mamdani birleşik alanın ağırlık merkezi ile hız üretir.', 'Keskin eşik yerine kademeli hız seçilir; güvenlik duruşu ayrı uygulanır.', 'A* yönü, bulanık mantık animasyon hızını belirler. Bu kurala dayalı kontroldür; yeni öğrenme veya fiziksel motor kontrolü değildir.'),
+    ('Öğrenilen politikanın değişen ortamda başarısını ve yeniden eğitimle uyumunu sınama.', 'Yeni duvar eklenir; eski Q politikası sabitken test edilir, ardından yeniden eğitim ve yeni test yapılır. Başarı, deneme ve süre karşılaştırılır.', 'Tek deneme yerine farklı seed ve medyan süre kullanılır; eğitim süresi ile rota süresi ayrılır.', 'Robot yönleri kendi seçer; yeniden eğitimi kullanıcı başlatır. Adaptasyon ölçülür, garanti edilmez.')
+]
+
+def development(n):
+    _, _, _, autonomy, learning, _ = CAPABILITIES[n-1]
+    gain, how, why, note = WEEK_SUMMARY[n-1]
+    c1,c2=st.columns(2)
+    c1.metric('Hareket kontrolü',autonomy)
+    c2.metric('Deneyimden öğrenme',learning)
+    st.markdown('#### Robota ne kazandırdık?')
+    st.write(gain)
+    st.markdown('**Nasıl çalışıyor?** '+how)
+    st.markdown('**Neden bu yöntem?** '+why)
+    st.info(note)
+    st.markdown('#### Robotun yetenek gelişimi')
+    abilities = ['Ortam hareket kontrolü','Komşu engel algılama','Mesafe ölçme','Otonom rota uygulama','Hedefe yönelik arama','Deneyimden politika öğrenme','Belirsiz sensör değerlendirme*','Konum kestirimi*','Otomatik hız kontrolü*','Yeniden eğitimle adaptasyon testi']
+    segments = ''.join(f'<div style="flex:1;text-align:center"><div style="height:9px;border-radius:5px;background:{"#16a34a" if i<n else "#2563eb" if i==n else "#94a3b855"}"></div><small>{i:02d}</small></div>' for i in range(1,11))
+    items = []
+    for i,label in enumerate(abilities,1):
+        color = '#16a34a' if i<n else '#2563eb' if i==n else '#94a3b8'
+        symbol = '✓' if i<n else '●' if i==n else '○'
+        status = 'Gösterildi' if i<n else 'Bu hafta' if i==n else 'Henüz yok'
+        items.append(f'<div style="display:flex;align-items:center;gap:10px;padding:6px 8px;border-left:3px solid {color};border-radius:5px;background:{color}0d"><span style="color:{color};font-weight:700">{symbol}</span><span style="flex:1">{label}</span><small style="color:{color};font-weight:600">{status}</small></div>')
+    st.markdown('<div style="display:flex;gap:5px;margin-bottom:12px">'+segments+'</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:6px">'+''.join(items)+'</div>',unsafe_allow_html=True)
+    st.caption('Yeşil: önceki haftada gösterildi · Mavi: bu hafta · Gri: henüz yok. * Ayrı deneyler; tüm yetenekler tek navigasyon algoritmasına entegre değildir. Gösterge öğrenme başarı yüzdesi değildir.')
     st.divider()
+
+def adaptation_demo(e,k):
+    st.markdown('### Aynı labirentte öğrenme ve değişen ortam')
+    st.write('Hafta 06’daki öğrenme mantığıyla ilk haritada eğitim yapılır. Sonra (2,3) hücresine duvar eklenir. Eski Q tablosu yeni duvarı bilmez; yeniden eğitim yeni ödül ve cezalarla tabloyu günceller.')
+    if st.button('Öğrenme ve adaptasyon deneyini hazırla',key=k+'adapt_prepare'):
+        old=copy.deepcopy(e); old.reset(); q=QLearning(old); q.train(1000); new=copy.deepcopy(old); new.maze[2][3]=1; new.reset()
+        def trial(world,learner):
+            world.reset(); path=[world.position]; collisions=0
+            for _ in range(200):
+                a=int(np.argmax(learner.q[world.position])); moved=world.move(learner.actions[a]); collisions+=int(not moved); path.append(world.position)
+                if world.is_goal(): break
+            return path,collisions,world.is_goal()
+        first=trial(old,q); stale=trial(new,q); q.env=new; q.train(1000); fresh=trial(new,q)
+        st.session_state[k+'adapt_data']=(old,new,[first,stale,fresh])
+    data=st.session_state.get(k+'adapt_data')
+    if data:
+        old,new,results=data; labels=['İlk eğitim sonrası','Yeni duvar — eski Q','Yeni duvar — yeniden eğitim']; choice=st.radio('Aşama',labels,key=k+'adapt_choice'); j=labels.index(choice); path,collisions,success=results[j]; w=copy.deepcopy(old if j==0 else new)
+        i=st.slider('Hareket denemesi',0,len(path)-1,0,key=k+'adapt_step'+str(j)); play=st.button('Aşamayı oynat',key=k+'adapt_play'); slot=st.empty(); info=st.empty()
+        for t in (range(len(path)) if play else [i]):
+            w.position=path[t]; plot_world(w,path[:t+1],slot=slot); info.write(f'Deneme {t}/{len(path)-1} | Konum {w.position}');
+            if play: time.sleep(.04)
+        st.write(f'Sonuç: {"Başarılı" if success else "Başarısız"}; {len(path)-1} deneme, {collisions} engel.')
+        st.dataframe([{'Aşama':label,'Başarı':r[2],'Deneme':len(r[0])-1,'Engel':r[1]} for label,r in zip(labels,results)])
+        st.caption('Bu tek seed ile canlı örnektir. Eski politika testi Q değerlerini güncellemez. Yeniden eğitim ayrı işlemdir.')
 
 def lesson(n):
     k=f'L{n}_'; e=world(k+'env')
-    titles=['Ajan, matris ve vektör','Sanal sensörler','Lidar ve rotasyon','Dijkstra','A*','Q-Learning','Gauss ve Bayes','Kalman','Bulanık mantık','Performans analizi']
-    st.header(f'Hafta {n:02d} — {titles[n-1]}'); week_intro(n)
+    titles=['Ajan, matris ve vektör','Sanal sensörler','Sanal Lidar','Dijkstra','A*','Q-Learning','Gauss ve Bayes','Kalman','Bulanık mantık','Performans analizi']
+    st.header(f'Hafta {n:02d} — {titles[n-1]}'); development(n)
     if n<=3:
         manual(e,k); plot_world(e,rays=n==3)
+        if n==2: st.caption('Aşağıdaki sensör tablosu mevcut konumdan, bir sonraki komut verilmeden okunur.')
     if n==1:
-        st.write('Mavi: robot; yeşil: hedef; siyah: duvar. Oklar hareket vektörünü uygular.'); st.latex(r'p_{yeni}=p+\Delta p'); st.dataframe(e.maze); st.write(e.actions)
+        st.caption('Mavi robot, yeşil hedef, siyah duvar. Oklar robotu bir hücre ilerletir; duvar varsa konum değişmez.')
     elif n==2:
-        st.write('0: açık, 1: engel veya sınır.'); st.json(VirtualSensor(e).read()); st.latex(r'z=h(x)+v')
+        st.table([{'Yön': {'up':'Yukarı','down':'Aşağı','left':'Sol','right':'Sağ'}[a], 'Algı': 'Engel / sınır' if v else 'Açık'} for a,v in VirtualSensor(e).read().items()])
     elif n==3:
-        st.json(VirtualLidar(e).read()); st.caption('Gerçek Lidar uçuş süresi denklemi: c ışık hızı, Δt gidiş-dönüş süresi; ikiye bölme tek yön mesafesini verir. Simülasyonda hücre sayımı kullanılır.'); st.latex(r'd=c\Delta t/2'); ns=st.slider('Gidiş dönüş süresi (ns)',1,100,20,key=k+'tof'); st.metric('Mesafe (m)',ns*.15)
-        angle=st.slider('Rotasyon (derece)',0,360,90,key=k+'angle'); a=np.deg2rad(angle); st.write('Döndürülmüş (1,0) vektörü:',np.round([np.cos(a),np.sin(a)],3))
+        st.table([{'Yön': {'up':'Yukarı','down':'Aşağı','left':'Sol','right':'Sağ'}[a], 'Duvar yüzeyine mesafe (m)':d} for a,d in VirtualLidar(e).read().items()])
+        st.caption('Hafta 02 ile karşılaştır: açık komşu 0 olarak görünürken Lidar o yöndeki uzaklığı metre olarak verir. Kırmızı ışınlar gerçek simülasyon ölçümleridir. Hücre kenarı 1 m; komşu duvar yüzeyi merkezden 0,5 m uzaktadır.')
     elif n in (4,5):
-        st.latex(r'd(v)=\min(d(v),d(u)+w(u,v))' if n==4 else r'f(n)=g(n)+h(n)'); route_demo(e,k,Dijkstra(e) if n==4 else AStar(e))
-        if n==5:
-            rows=[]
-            for name,alg in [('Dijkstra',Dijkstra(e)),('A*',AStar(e))]:
-                p=alg.find_path(e.start,e.goal); rows.append({'Algoritma':name,'Adım':len(p)-1 if p else None,'Düğüm':getattr(alg,'visited_count',None)})
-            st.dataframe(rows)
+        search_lesson(e,k,n==5)
     elif n==6:
-        st.caption('Q-Learning güncelleme denklemi: mevcut Q değeri, alınan ödül ve sonraki durumun en iyi Q değeriyle düzeltilir. α güncelleme oranı, γ gelecekteki ödülün ağırlığıdır; hedefte gelecek ödül sıfırdır.'); st.latex(r'Q(s,a)\leftarrow Q(s,a)+\alpha[r+\gamma\max Q(s\prime,a\prime)-Q(s,a)]'); q=st.session_state.get(k+'q')
-        ep=st.number_input('Eğitim turu (episode)',100,10000,1000,100,key=k+'ep')
-        if st.button('Eğit',key=k+'train'):
-            q=QLearning(e); q.train(int(ep)); st.session_state[k+'q']=q; st.session_state[k+'path']=[]
-        if q is not None:
-            st.line_chart([r['reward'] for r in q.history]); st.caption('Ödül: yükselen eğilim daha iyi politika; tek episode dalgalanabilir.')
-            st.line_chart([r['steps'] for r in q.history]); st.caption('Adım: azalan eğilim daha kısa denemeler; başarısız episode sınırda kalabilir.')
-            recent=q.history[-100:]; st.metric('Son 100 eğitim turu başarı oranı',f"{100*np.mean([r['success'] for r in recent]):.1f}%"); st.dataframe([{'Konum':str((r,c)), **{name:float(q.q[r,c,i]) for i,name in enumerate(q.actions)}} for r in range(e.rows) for c in range(e.cols) if e.is_valid((r,c))]); st.caption('Her satır bir konum, her yönün Q değeri beklenen ödüldür. En yüksek değer tercih edilir; çünkü öğrenilen politikada beklenen toplam indirgenmiş ödülü en yüksek olan harekettir.'); route_demo(e,k,q)
-        else: st.info('Önce ajanı eğit.')
+        q_live(e,k)
     elif n==7:
-        st.caption('Bayes teoremi: P(A) önsel engel olasılığı, P(B|A) engel varken uyarı olasılığı, P(B) toplam uyarı olasılığıdır. P(A|B) uyarı sonrası engel olasılığıdır.'); st.latex(r'P(A|B)=P(B|A)P(A)/P(B)'); sigma=st.slider('Gürültü σ',0.,1.,.1,key=k+'sigma'); vals=GaussianNoise(sigma,seed=42).sample(2.,100); st.line_chart({'Gürültülü ölçüm':vals,'Gerçek mesafe':np.full(100,2.)}); st.caption('Yatay eksen ölçüm sırası, dikey eksen metre. Gerçek 2 m çizgisinden sapma ölçüm hatasıdır.'); st.write('Ortalama',float(np.mean(vals)),'Varyans',float(np.var(vals)))
-        p=st.slider('Önsel',0.,1.,.3,key=k+'p'); d=st.slider('Doğru uyarı',0.,1.,.9,key=k+'d'); f=st.slider('Yanlış uyarı',0.,1.,.1,key=k+'f'); st.write('Uyarı sonrası engel olasılığı (posterior):',bayes_obstacle(p,d,f)); st.caption('Önsel: uyarı öncesi engel olasılığı. Doğru uyarı: engel varken alarm. Yanlış uyarı: engel yokken alarm.')
+        bayes_live(e,k)
     elif n==8:
-        st.caption('Kalman kazancı denklemi: P⁻ tahmin belirsizliği, H ölçüm modeli, R ölçüm gürültüsü kovaryansı; K ölçüm düzeltmesinin ağırlığını belirler.'); st.latex(r'K=P^-H^T(HP^-H^T+R)^{-1}'); q=st.slider('Süreç σ',0.,1.,.1,key=k+'q'); r=st.slider('Ölçüm σ',.1,3.,.5,key=k+'r'); truth,z,x,v,u=simulate(60,q,r); st.line_chart({'Gerçek':truth,'Ölçüm':z,'Kalman':x}); st.caption('Yatay eksen zaman adımı, dikey eksen metre. Kalman çizgisini gerçek konumla karşılaştır.'); st.line_chart({'Ham hata':z-truth,'Kalman hatası':x-truth}); st.caption('Sıfıra yakın hata daha iyidir.'); st.write('RMSE ham / Kalman:',float(np.sqrt(np.mean((z-truth)**2))),float(np.sqrt(np.mean((x-truth)**2))))
+        kalman_live(e,k)
     elif n==9:
-        d=st.slider('Mesafe (m)',0.,4.,1.,.05,key=k+'d'); st.write(dict(zip(['Yakın','Orta','Uzak'],memberships(d)))); m,x,y=mamdani(d); st.line_chart({'Birleşik üyelik':y}); st.caption('Yatay indeks 0–1000, hız 0–1 m/s; ağırlık merkezi Mamdani çıktısıdır.'); st.write('Sugeno:',sugeno(d),'Mamdani:',m,'Güvenli hız:',safe_speed(d)); st.caption('Bağımsız hız önerisi deneyi.')
+        fuzzy_live(e,k)
     else:
-        st.write('Aynı ortamda rota, düğüm, eğitim ve adaptasyon karşılaştırması.')
-        if st.button('Deneyi çalıştır',key=k+'bench'):
-            with st.spinner('Deney çalışıyor...'): st.session_state[k+'result']=run_benchmark(e,QLearning)
-        if k+'result' in st.session_state:
-            a,b=st.session_state[k+'result']; st.dataframe(a); st.dataframe(b); st.caption('Başarı 1 hedefe ulaşıldığını, 0 başarısızlığı gösterir. Başarısız denemelerin adım sayısı rota uzunluğu değildir.')
-            summary={label:100*np.mean([r['Basari'] for r in b if r['Ortam']==label]) for label in ['Orijinal','Yeni engel','Yeniden eğitim']}; st.bar_chart(summary); st.caption('Eski politika ile yeniden eğitim başarısını karşılaştır; sonuç yalnız bu deney koşulları için geçerlidir.')
+        adaptation_demo(e,k)
 
 def random_world(rows,cols,density,seed):
     rng=random.Random(seed); e=MazeEnvironment(); e.rows=rows; e.cols=cols; e.start=(0,0); e.goal=(rows-1,cols-1); e.position=e.start
