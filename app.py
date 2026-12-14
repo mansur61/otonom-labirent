@@ -594,25 +594,46 @@ def kalman_live(e,k):
 def fuzzy_live(e,k):
     st.write('A* yönü belirler; Lidar ilerleme yönündeki duvar mesafesini ölçer; bulanık mantık bu mesafeye göre hız seçer. Bu deney Bayes veya Kalman çıktısını kullanmaz.')
     method=st.radio('Hız kontrol yöntemi',['Sugeno','Mamdani'],horizontal=True,key=k+'live_method')
+    st.markdown('**Ayarlanabilir mesafe üyelikleri ve referans hızlar**')
+    st.caption('Mesafe değerleri tam üyelik (1) noktalarıdır. Aralarında üyelikler doğrusal değişir. Hızlar öğrenilmez; kuralları biz tasarlarız.')
+    c1,c2,c3=st.columns(3)
+    near=c1.slider('Yakın mesafe (m)',0.1,1.0,0.5,0.1,key=k+'near_dist')
+    mid=c2.slider('Orta mesafe (m)',1.1,2.0,1.5,0.1,key=k+'mid_dist')
+    far=c3.slider('Uzak mesafe (m)',2.1,5.0,2.5,0.1,key=k+'far_dist')
+    c1,c2,c3=st.columns(3)
+    speeds=np.array([c1.slider('Yakın hız (m/s)',0.1,0.4,0.2,0.05,key=k+'near_speed'),c2.slider('Orta hız (m/s)',0.45,0.75,0.6,0.05,key=k+'mid_speed'),c3.slider('Uzak hız (m/s)',0.8,1.0,1.0,0.05,key=k+'far_speed')])
+    def local_memberships(d):
+        return np.array([np.interp(d,[near,mid],[1.,0.]),np.interp(d,[near,mid,far],[0.,1.,0.]),np.interp(d,[mid,far],[0.,1.])])
+    def local_sugeno(d):
+        w=local_memberships(d); return float(np.sum(w * speeds)/w.sum())
+    def local_mamdani(d):
+        x=np.linspace(0,1,1001); w=local_memberships(d)
+        sets=np.maximum(0,1-np.abs(x[None,:]-speeds[:,None])/.4)
+        agg=np.max(np.minimum(w[:,None],sets),axis=0)
+        return float(np.sum(x * agg)/agg.sum()),x,agg
+    def local_speed(d,method):
+        return 0. if d<=.5 else (local_sugeno(d) if method=='Sugeno' else local_mamdani(d)[0])
+    config=(method,near,mid,far,*speeds.tolist())
     path=route_positions(e)
     if len(path)<2: st.warning('İlerlenecek rota yok.'); return
     rows=[]
     for s,t in zip(path,path[1:]):
-        e.position=s; a=next(a for a,v in e.actions.items() if v==(t[0]-s[0],t[1]-s[1])); d=VirtualLidar(e).read()[a]; speed=safe_speed(d,method)
+        e.position=s; a=next(a for a,v in e.actions.items() if v==(t[0]-s[0],t[1]-s[1])); d=VirtualLidar(e).read()[a]; speed=local_speed(d,method)
         rows.append((a,d,speed))
     state=st.session_state.setdefault(k+'fuzzy_player',{'index':0,'running':False,'next_at':0.,'method':method})
     if state['method']!=method: state.update(index=0,running=False,next_at=0.,method=method)
+    if state.get('config')!=config: state.update(config=config,running=False,next_at=0.)
     state['index']=min(state['index'],len(path)-1)
     def duration(i): return 1/rows[i][2] if rows[i][2]>0 else float('inf')
     def calculations(d):
-        w=memberships(d); v,x,agg=mamdani(d)
+        w=local_memberships(d); v,x,agg=local_mamdani(d)
         st.markdown('**Sugeno — ağırlıklı ortalama**')
-        st.write(f'({w[0]:.2f} × 0,2 + {w[1]:.2f} × 0,6 + {w[2]:.2f} × 1) / {sum(w):.2f} = **{sugeno(d):.3f} m/s**')
-        st.caption('0,2 / 0,6 / 1 m/s bizim belirlediğimiz referans hızlardır. Robot bunları öğrenmez; Lidar mesafesinden hesapladığı üyeliklerle ağırlıklı ortalama alarak anlık hızını belirler.')
-        st.write(f'**Üyeliklerin kaynağı:** d = {d:.2f} m. Yakın = max(0, min(1, 1,5 − d)) = {w[0]:.2f}; orta = max(0, 1 − |d − 1,5|) = {w[1]:.2f}; uzak = max(0, min(1, d − 1,5)) = {w[2]:.2f}. 1,5 m üyelik fonksiyonlarının bizim seçtiğimiz merkezidir.')
+        st.write(f'({w[0]:.2f} × {speeds[0]:.2f} + {w[1]:.2f} × {speeds[1]:.2f} + {w[2]:.2f} × {speeds[2]:.2f}) / {sum(w):.2f} = **{local_sugeno(d):.3f} m/s**')
+        st.caption('Yukarıdaki ayarlanabilir hızlar bizim belirlediğimiz referans hızlardır. Robot bunları öğrenmez; Lidar mesafesinden hesapladığı üyeliklerle ağırlıklı ortalama alarak anlık hızını belirler.')
+        st.write(f'**Üyeliklerin kaynağı:** d = {d:.2f} m; tam üyelik noktaları {near:.2f}, {mid:.2f}, {far:.2f} m. Doğrusal geçişle yakın = {w[0]:.2f}, orta = {w[1]:.2f}, uzak = {w[2]:.2f} hesaplanır.')
         if d<=.5: st.info('Bu hesaplar hız önerisidir. Güvenlik kuralı nedeniyle uygulanan hız 0 m/s olur.')
         st.markdown('**Mamdani — alanın ağırlık merkezi**')
-        sets=np.maximum(0,1-np.abs(x[None,:]-np.array([.2,.6,1.])[:,None])/.4)
+        sets=np.maximum(0,1-np.abs(x[None,:]-speeds[:,None])/.4)
         fig,ax=plt.subplots(figsize=(6,2.3))
         for j,(label,color) in enumerate(zip(['Yakın','Orta','Uzak'],['firebrick','darkorange','seagreen'])):
             ax.plot(x,sets[j],color=color,alpha=.5,ls='--',label=label); ax.plot(x,np.minimum(w[j],sets[j]),color=color,lw=1.5)
@@ -635,7 +656,7 @@ def fuzzy_live(e,k):
         draw_lidar(ax,e,exclude=rows[i][0] if i<len(rows) else None)
         ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.3); ax.legend(loc='upper center',bbox_to_anchor=(.5,-.08),fontsize=8); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
         if i==len(rows): st.success('Hedefe ulaşıldı.'); return
-        a,d,speed=rows[i]; w=memberships(d); c1,c2,c3=st.columns(3); c1.metric('Lidar mesafesi',f'{d:.2f} m'); c2.metric('Uygulanan hız',f'{speed:.3f} m/s'); c3.metric('1 m hareket süresi',f'{1/speed:.2f} s' if speed else 'Durdu')
+        a,d,speed=rows[i]; w=local_memberships(d); c1,c2,c3=st.columns(3); c1.metric('Lidar mesafesi',f'{d:.2f} m'); c2.metric('Uygulanan hız',f'{speed:.3f} m/s'); c3.metric('1 m hareket süresi',f'{1/speed:.2f} s' if speed else 'Durdu')
         for label,value in zip(['Yakın','Orta','Uzak'],w): st.progress(float(value),text=f'{label}: {value:.2f}')
         if not speed: st.warning('Güvenlik duruşu: mesafe 0,5 m veya altında.')
         with st.expander('Bu adımın Sugeno ve Mamdani hesabı',expanded=True): calculations(d)
