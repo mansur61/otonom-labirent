@@ -22,6 +22,22 @@ from kalman import simulate
 from fuzzy import memberships, sugeno, mamdani, safe_speed
 st.set_page_config(page_title="Otonom Zeki Sistemler", layout="wide")
 
+def render_player(player, state):
+    # Idle tabs need no periodic browser reruns. Reconfigure the timer only on
+    # the transition between playback and pause (including reaching the goal).
+    running = state['running']
+
+    def frame():
+        player()
+        if state['running'] != running:
+            st.rerun()
+
+    if running:
+        st.fragment(run_every=.25)(frame)()
+    else:
+        frame()
+
+
 def full_project():
     import math
     st.header('Bütünleşik robot simülasyonu')
@@ -116,9 +132,7 @@ def full_project():
                 st.write(f'Yakın / orta / uzak üyelikleri: '+ ' / '.join(f'{v:.2f}' for v in memberships(m['dist'])))
             st.write('Kalman konumu: '+str(tuple(np.round(m['estimate'],3)))+' | Kazanç: '+str(tuple(np.round(m['gain'],3))))
             if algorithm=='Q-Learning' and learner is not None:st.table([{'Yön':DIR_TR.get(a,a),'Q':round(float(v),3)} for a,v in zip(learner.actions,learner.q[e.position])])
-    fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
-    if fragment:fragment(run_every=.25)(player)()
-    else: s['running']=False; st.caption('Otomatik oynatma için Streamlit 1.37+ gerekir.'); player()
+    render_player(player, s)
 
 def world(key):
     if key not in st.session_state:
@@ -160,8 +174,8 @@ def manual(e,k):
 def route_demo(e,k,algorithm,size=1.):
     delay=st.slider('Animasyon gecikmesi',0.05,1.,0.2,key=k+'delay')
     c1,c2=st.columns(2)
-    calc=c1.button('Rotayı hesapla',key=k+'calc',use_container_width=True)
-    run=c2.button('Robotu çalıştır',key=k+'run',use_container_width=True)
+    calc=c1.button('Rotayı hesapla',key=k+'calc',width='stretch')
+    run=c2.button('Robotu çalıştır',key=k+'run',width='stretch')
     slot=st.empty(); path=st.session_state.get(k+'path',[])
     if calc:
         path=algorithm.find_path(e.position,e.goal); st.session_state[k+'path']=path
@@ -287,7 +301,7 @@ def search_lesson(e,k,astar):
     if calc or animate or run:
         e.reset(); st.session_state[k+'trace_travelled']=[]
         st.session_state[k+'trace_idx']=len(frames)
-    idx=st.slider('Arama adımı',1,len(frames),1,key=k+'trace_idx') if len(frames)>1 else 1
+    idx=st.slider('Arama adımı',1,len(frames),key=k+'trace_idx') if len(frames)>1 else 1
     slot=st.empty(); explanation=st.empty()
     frame=frames[idx-1]
     if animate:
@@ -468,7 +482,7 @@ def bayes_live(e,k):
         with info.container():
             st.markdown(f'**Adım {i} / {len(path)-1} · Konum {path[i]}**')
             st.markdown(f'Her yön için önsel: **%{100*p:.1f}**')
-            st.dataframe(rows[i],use_container_width=True,hide_index=True)
+            st.dataframe(rows[i],width='stretch',hide_index=True)
             st.markdown('**Bu konumda önsel → sonsal**')
             for item in rows[i]:
                 posterior=item['Sonsal (%)']
@@ -493,11 +507,8 @@ def bayes_live(e,k):
         state['running']=False
         state['settings']=settings
     interval=st.slider('Hareket süresi (saniye / adım)',.5,3.,1.,.5,key=k+'bayes_interval')
-    fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
-    # Controls and display slots live outside the timed fragment.
-    # Only an actual movement replaces the two display slots.
     def start():
-        if fragment is not None and state['index'] < len(path)-1:
+        if state['index'] < len(path)-1:
             state.update(running=True,next_at=time.monotonic()+interval)
     def pause():
         state['running']=False
@@ -507,34 +518,33 @@ def bayes_live(e,k):
         if not state['running']:
             state['index']=min(state['index']+1,len(path)-1)
     c1,c2,c3,c4=st.columns(4)
-    c1.button('▶ Başlat / Devam et',key=k+'bayes_start',on_click=start,disabled=fragment is None)
+    c1.button('▶ Başlat / Devam et',key=k+'bayes_start',on_click=start)
     c2.button('⏸ Duraklat',key=k+'bayes_pause',on_click=pause)
     c3.button('↺ Sıfırla',key=k+'bayes_reset',on_click=reset)
     c4.button('Sonraki adım',key=k+'bayes_next',on_click=next_step)
-    maze_col,info_col=st.columns([1,1],gap='medium')
-    with maze_col:
-        status_slot=st.empty()
-        maze_slot=st.empty()
-    with info_col:
-        st.markdown('**Anlık sensör ve Bayes bilgileri**')
-        info_slot=st.empty()
     def render_step():
-        i=state['index']
-        status_slot.markdown(f"**Adım {i} / {len(path)-1}** — "+('Hareket ediyor' if state['running'] else 'Hedefe ulaştı' if i==len(path)-1 else 'Duraklatıldı / hazır'))
-        show(i,maze_slot,info_slot)
-    render_step()
-    def tick():
-        if not state['running'] or time.monotonic()<state['next_at']:
-            return
-        state['index']=min(state['index']+1,len(path)-1)
-        state['next_at']=time.monotonic()+interval
-        if state['index']==len(path)-1:
-            state['running']=False
+        i = state['index']
+        maze_col, info_col = st.columns([1, 1], gap='medium')
+        status = 'Hareket ediyor' if state['running'] else ('Hedefe ulaştı' if i == len(path)-1 else 'Duraklatıldı / hazır')
+        maze_col.markdown(f"**Adım {i} / {len(path)-1}** — {status}")
+        info_col.markdown('**Anlık sensör ve Bayes bilgileri**')
+        show(i, maze_col, info_col)
+
+    if state['running']:
+        @st.fragment(run_every=interval)
+        def tick():
+            now = time.monotonic()
+            if now >= state['next_at']:
+                state['index'] = min(state['index'] + 1, len(path)-1)
+                state['next_at'] = now + interval
+                if state['index'] == len(path)-1:
+                    state['running'] = False
+                    st.rerun()
+            render_step()
+
+        tick()
+    else:
         render_step()
-    if fragment is not None and state['running']:
-        fragment(run_every=interval)(tick)()
-    elif fragment is None:
-        st.caption('Otomatik oynatma için Streamlit 1.37+ gerekir. Sonraki adım kullanılabilir.')
     st.info('Gauss hata üretir, Bayes uyarının güvenilirliğini hesaplar. Gerçek mesafe ve engel yalnızca simülasyonun doğrulama bilgisidir. Her konumda aynı önsel kullanılır; rota A* ile sabittir, Bayes henüz hareket kararını değiştirmez.')
 
 def kalman_live(e,k):
@@ -584,9 +594,7 @@ def kalman_live(e,k):
         if state['running'] and time.monotonic()>=state['next_at']: state['index']=min(state['index']+1,len(path)-1); state['next_at']=time.monotonic()+interval
         if state['index']==len(path)-1: state['running']=False
         show(state['index'])
-    fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
-    if fragment is not None: fragment(run_every=.25)(player)()
-    else: state['running']=False; st.caption('Otomatik oynatma için Streamlit 1.37+ gerekir.'); player()
+    render_player(player, state)
     a=float(np.sqrt(np.mean(raw**2))); b=float(np.sqrt(np.mean(filtered**2)))
     st.markdown('**Tüm rota boyunca konum hatası (RMSE)**'); c1,c2=st.columns(2); c1.metric('Ham ölçüm',f'{a:.3f} m'); c2.metric('Kalman',f'{b:.3f} m'); st.write(f'RMSE gerçek konumdan sapmanın genel ölçüsüdür; düşük olması daha iyidir. Bu deneyde hata '+(f'%{100*(a-b)/a:.1f} azaldı.' if b<a else 'azalmadı.'))
     st.info('Konum ölçümü yapaydır; Lidar mesafesi değildir. Hareket komutu doğru biliniyor varsayılır. Kalman kestirimi rota kararını değiştirmez; hatalı kestirim duvar içine düşebilir.')
@@ -605,12 +613,12 @@ def fuzzy_live(e,k):
     def local_memberships(d):
         return np.array([np.interp(d,[near,mid],[1.,0.]),np.interp(d,[near,mid,far],[0.,1.,0.]),np.interp(d,[mid,far],[0.,1.])])
     def local_sugeno(d):
-        w=local_memberships(d); return float(w@speeds/w.sum())
+        w=local_memberships(d); return float(np.sum(w * speeds)/w.sum())
     def local_mamdani(d):
         x=np.linspace(0,1,1001); w=local_memberships(d)
         sets=np.maximum(0,1-np.abs(x[None,:]-speeds[:,None])/.4)
         agg=np.max(np.minimum(w[:,None],sets),axis=0)
-        return float(x@agg/agg.sum()),x,agg
+        return float(np.sum(x * agg)/agg.sum()),x,agg
     def local_speed(d,method):
         return 0. if d<=.5 else (local_sugeno(d) if method=='Sugeno' else local_mamdani(d)[0])
     config=(method,near,mid,far,*speeds.tolist())
@@ -641,7 +649,7 @@ def fuzzy_live(e,k):
             for j,(label,color) in enumerate(zip(['Yakın','Orta','Uzak'],['firebrick','darkorange','seagreen'])):
                 ax.plot(x,sets[j],color=color,alpha=.5,ls='--',label=label); ax.plot(x,np.minimum(w[j],sets[j]),color=color,lw=1.5)
             ax.fill_between(x,agg,color='royalblue',alpha=.2); ax.axvline(v,color='royalblue',lw=2,label=f'Merkez {v:.3f}'); ax.set(xlabel='Hız (m/s)',ylabel='Üyelik',ylim=(0,1.05)); ax.legend(fontsize=7,ncol=2); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
-            st.write(f'Birleşik üyelik alanı: Σ(v × μ) / Σμ = {float(x@agg):.3f} / {float(agg.sum()):.3f} = **{v:.3f} m/s**')
+            st.write(f'Birleşik üyelik alanı: Σ(v × μ) / Σμ = {float(np.sum(x * agg)):.3f} / {float(agg.sum()):.3f} = **{v:.3f} m/s**')
             st.write('**Mamdani nasıl hesaplıyor?** Her hız kümesi ilgili üyelik değeriyle kesilir. Aynı hız noktasında en büyük üyelik alınır. Birleşik alanın ağırlık merkezi robotun hız önerisidir.')
             st.caption('Kesikli çizgiler başlangıç hız kümeleri, düz renkli çizgiler kesilmiş kümeler, mavi alan birleşik üyelik, dikey mavi çizgi hesaplanan hızdır. Yatay eksen hız (m/s), dikey eksen üyelik derecesidir (0–1).')
             st.markdown('**Sayısal hesaplama çözünürlüğü**')
@@ -677,9 +685,7 @@ def fuzzy_live(e,k):
                 state['index']+=1; i=state['index']; state['next_at']=time.monotonic()+duration(i) if i<len(rows) else 0.
         if state['index']==len(rows): state['running']=False
         show(state['index'])
-    fragment=getattr(st,'fragment',None) or getattr(st,'experimental_fragment',None)
-    if fragment: fragment(run_every=.25)(player)()
-    else: state['running']=False; st.caption('Otomatik oynatma için Streamlit 1.37+ gerekir.'); player()
+    render_player(player, state)
     st.caption('Hız, hücreler arasındaki bekleme süresini belirler. Fiziksel motor modeli yoktur; güvenlik kuralı 0,5 m ve altında durdurur.')
 
 PROGRESS = [
@@ -826,7 +832,7 @@ def tests():
         cols=c2.slider('Sütun',5,15,5,key=k+'cols')
         density=c3.slider('Duvar olasılığı',0.,.8,.35,key=k+'density',help='Korunan başlangıç-hedef yolu dışındaki hücrelerin duvar olma olasılığı.')
         size=c4.selectbox('Hücre kenarı (m)',[1.,2.,3.],key=k+'size',help='Bir hareketin fiziksel mesafesi; rota maliyeti yine bir adımdır.')
-        if st.button('Rastgele labirent oluştur',key=k+'random',use_container_width=True):
+        if st.button('Rastgele labirent oluştur',key=k+'random',width='stretch'):
             seed=random.randrange(2**32); e=random_world(rows,cols,density,seed); st.session_state[k+'env']=e; st.session_state[k+'seed']=seed; st.session_state.pop(k+'q',None)
             for a in ['Dijkstra','A*','Q-Learning']: st.session_state[k+a+'path']=[]
             st.session_state.pop(k+'r',None); st.session_state.pop(k+'c',None); st.session_state.pop(k+'comparison',None)
@@ -857,7 +863,7 @@ def tests():
         if name=='Q-Learning':
             st.caption('Deneyim tabanlı öğrenme: ödül ve cezalarla Q tablosu güncellenir.')
             ep=st.number_input('Eğitim turu (episode)',100,20000,2000,100,key=k+'ep',help='Her episode başlangıçtan hedefe ulaşma denemesidir. Hareket sınırı harita boyutuna göre belirlenir.')
-            if st.button('Q-Learning eğit / yeniden eğit',key=k+'train',type='primary',use_container_width=True):
+            if st.button('Q-Learning eğit / yeniden eğit',key=k+'train',type='primary',width='stretch'):
                 if q is None: q=QLearning(e)
                 with st.spinner('Robot deneyimlerinden öğreniyor...'):
                     q.env=e; q.train(int(ep),max_steps=max(200,e.rows*e.cols*4))
@@ -884,7 +890,7 @@ def tests():
     with st.container(border=True):
         st.subheader('4. Algoritmaları karşılaştır')
         st.caption('Aynı haritada rota başarısı, adım, mesafe ve tek rota hesaplama süresi karşılaştırılır. Eğitim süresi dahil değildir.')
-        if st.button('Üç algoritmayı karşılaştır',key=k+'compare',use_container_width=True):
+        if st.button('Üç algoritmayı karşılaştır',key=k+'compare',width='stretch'):
             results=[]
             for label,a in [('Dijkstra',Dijkstra(e)),('A*',AStar(e)),('Q-Learning',q)]:
                 if a is None:
@@ -893,7 +899,7 @@ def tests():
                 results.append({'Algoritma':label,'Başarı':'Başarılı' if p else 'Rota yok','Adım':len(p)-1 if p else None,'Metre':(len(p)-1)*size if p else None,'ms':round(elapsed,3)})
             st.session_state[k+'comparison']=(size,results)
         comparison=st.session_state.get(k+'comparison')
-        if comparison and comparison[0]==size: st.dataframe(comparison[1],use_container_width=True,hide_index=True)
+        if comparison and comparison[0]==size: st.dataframe(comparison[1],width='stretch',hide_index=True)
         elif comparison: st.caption('Hücre boyutu değişti. Karşılaştırmayı yeniden çalıştırın.')
 
 st.title('Kendi Kendine Öğrenen Otonom Labirent Ajanı')
