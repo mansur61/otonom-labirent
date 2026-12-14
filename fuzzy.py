@@ -8,7 +8,7 @@ def memberships(distance):
 
 def sugeno(distance):
     weights = memberships(distance)
-    return float(weights @ np.array([0.2, 0.6, 1.0]) / weights.sum())
+    return float(np.sum(weights * [0.2, 0.6, 1.0]) / weights.sum())
 
 
 def mamdani(distance):
@@ -16,7 +16,7 @@ def mamdani(distance):
     x = np.linspace(0, 1, 1001)
     sets = np.maximum(0, 1-np.abs(x[None,:]-np.array([.2,.6,1.])[:,None])/.4)
     aggregated = np.max(np.minimum(weights[:,None], sets), axis=0)
-    return float(x @ aggregated / aggregated.sum()), x, aggregated
+    return float(np.sum(x * aggregated) / aggregated.sum()), x, aggregated
 
 
 def safe_speed(distance, method='Sugeno'):
