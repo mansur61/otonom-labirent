@@ -244,6 +244,16 @@ def trace_search(e, astar=False):
     return [],frames
 
 
+def draw_lidar(ax, e, exclude=None):
+    r,c=e.position
+    for a,d in VirtualLidar(e).read().items():
+        if a==exclude: continue
+        dr,dc=e.actions[a]
+        ax.plot([c,c+dc*d],[r,r+dr*d],color='firebrick',ls='--',lw=1.4,alpha=.8)
+        ax.text(c+dc*d*.65,r+dr*d*.65,f'{d:.1f} m',color='firebrick',fontsize=7,ha='center',va='bottom',bbox=dict(facecolor='white',alpha=.75,edgecolor='none',pad=1))
+    ax.set_xlim(-.5,e.cols-.5); ax.set_ylim(e.rows-.5,-.5)
+
+
 def search_plot(e, frame, path=(), travelled=(), slot=None, astar=False):
     fig,ax=plt.subplots(figsize=(6,5))
     ax.imshow((np.array(e.maze)==1).astype(int),cmap='Greys',vmin=0,vmax=1)
@@ -258,6 +268,7 @@ def search_plot(e, frame, path=(), travelled=(), slot=None, astar=False):
         if route: ax.plot([p[1] for p in route],[p[0] for p in route],color=color,linestyle=style,lw=2.5,label=label)
     r,c=frame['current']; ax.scatter(c,r,marker='s',facecolors='none',edgecolors='purple',s=300,label='Seçilen düğüm')
     r,c=e.goal; ax.scatter(c,r,c='green',marker='s',s=110,label='Hedef'); r,c=e.position; ax.scatter(c,r,c='dodgerblue',s=110,label='Robot')
+    if travelled: draw_lidar(ax,e)
     ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.4); ax.legend(loc='upper center',bbox_to_anchor=(.5,-.12),ncol=2,fontsize=8); fig.tight_layout()
     (slot if slot is not None else st).pyplot(fig); plt.close(fig)
 
@@ -343,7 +354,7 @@ def q_live(e,k):
                 st.session_state.pop(k+suffix,None)
     result=st.session_state.get(k+'live_result')
     if result is None:
-        plot_world(e); st.info('Önce eğit. Ardından robotun hareketlerini aynı labirentte izle.'); return
+        plot_world(e,rays=True); st.info('Önce eğit. Ardından robotun hareketlerini aynı labirentte izle.'); return
     q,logs=result; q.env=e
     chosen=st.number_input('İzlenecek eğitim turu',1,len(logs),1,key=k+'live_chosen') if len(logs)>1 else 1
     moves=logs[int(chosen)-1]
@@ -372,6 +383,9 @@ def q_live(e,k):
         r,c=t['next']; ax.scatter(c,r,s=240,color='#1d4ed8',edgecolors='white',zorder=5); ax.text(c,r,'R',color='white',ha='center',va='center',zorder=6)
         if t['reward']==-10:
             dr,dc=e.actions[t['a']]; ax.annotate('',xy=(c+dc*.47,r+dr*.47),xytext=(c,r),arrowprops=dict(arrowstyle='->',color='#dc2626',lw=3),zorder=7)
+        original=e.position; e.position=t['next']
+        try: draw_lidar(ax,e)
+        finally: e.position=original
         ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_title(f"{'Eğitim' if training else 'Öğrenilen politika'} | Hareket {i} | Ödül {t['reward']:+d}")
         fig.tight_layout(); slot.pyplot(fig); plt.close(fig)
         msg=f"**{t['s']} → {DIR_TR[t['a']]} → {t['next']} | Ödül: {t['reward']:+d}**"
@@ -438,6 +452,7 @@ def bayes_live(e,k):
         ax.plot([v[1] for v in path[:i+1]],[v[0] for v in path[:i+1]],color='royalblue',lw=2,alpha=.5)
         ax.plot([c,c+dc*truth],[r,r+dr*truth],color='green',lw=4,label='Gerçek mesafe')
         ax.plot([c,c+dc*max(0,raw)],[r,r+dr*max(0,raw)],color='darkorange',lw=2,ls='--',marker='.',label='Ham Lidar ölçümü')
+        draw_lidar(ax,e,exclude=direction)
         ax.scatter(c,r,c='royalblue',s=150,zorder=5); ax.scatter(e.goal[1],e.goal[0],c='green',marker='s',s=100)
         ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xlim(-.5,e.cols-.5); ax.set_ylim(e.rows-.5,-.5)
         ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.4)
@@ -458,20 +473,25 @@ def bayes_live(e,k):
         c1,c2,c3,c4=st.columns(4)
         if c1.button('▶ Başlat / Devam et',key=k+'bayes_start',disabled=state['running'] or state['index']==len(path)-1):
             state['running']=True; state['next_at']=time.monotonic()+interval
+            if fragment is not None: st.rerun()
         if c2.button('⏸ Duraklat',key=k+'bayes_pause',disabled=not state['running']):
             state['running']=False
+            if fragment is not None: st.rerun()
         if c3.button('↺ Sıfırla',key=k+'bayes_reset'):
             state.update(index=0,running=False,next_at=0.)
+            if fragment is not None: st.rerun()
         if c4.button('Sonraki adım',key=k+'bayes_next',disabled=state['running'] or state['index']==len(path)-1):
             state['index']=min(state['index']+1,len(path)-1)
         if state['running'] and time.monotonic()>=state['next_at']:
             state['index']=min(state['index']+1,len(path)-1)
             state['next_at']=time.monotonic()+interval
-        if state['index']==len(path)-1: state['running']=False
+        if state['index']==len(path)-1 and state['running']:
+            state['running']=False
+            if fragment is not None: st.rerun()
         st.caption(f"Adım {state['index']} / {len(path)-1} — "+('Hareket ediyor' if state['running'] else 'Hedefe ulaştı' if state['index']==len(path)-1 else 'Duraklatıldı / hazır'))
         show(state['index'],st.empty(),st.empty())
     if fragment is not None:
-        fragment(run_every=.25)(player)()
+        fragment(run_every=interval if state['running'] else None)(player)()
     else:
         st.warning('Otomatik oynatma için Streamlit 1.37 veya üzeri gerekir. Sonraki adım ile manuel inceleyebilirsiniz.')
         state['running']=False
@@ -503,6 +523,7 @@ def kalman_live(e,k):
             ax.scatter(arr[i,1],arr[i,0],color=color,marker=marker,s=85,zorder=6)
         ax.scatter(e.goal[1],e.goal[0],marker='s',facecolors='none',edgecolors='green',s=180,lw=2,label='Hedef')
         allpts=np.vstack([truth,z,predictions,estimates]); ax.set_xlim(min(-.5,allpts[:,1].min()-.2),max(e.cols-.5,allpts[:,1].max()+.2)); ax.set_ylim(max(e.rows-.5,allpts[:,0].max()+.2),min(-.5,allpts[:,0].min()-.2))
+        draw_lidar(ax,e)
         ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.35); ax.set_xlabel('Sütun (m)'); ax.set_ylabel('Satır (m)'); ax.set_title(f'Adım {i} / {len(path)-1}'); ax.legend(loc='upper center',bbox_to_anchor=(.5,-.12),ncol=2,fontsize=8); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
         st.table([{'Bilgi':label,'Konum (satır, sütun) m':f'({v[0]:.3f}, {v[1]:.3f})','Anlamı':desc} for label,v,desc in [('Gerçek',truth[i],'Simülasyonun doğru konumu'),('Ham ölçüm',z[i],'Sensörün hatalı konum bilgisi'),('Hareket tahmini',predictions[i],'Ölçüm gelmeden beklenen konum'),('Kalman',estimates[i],'Ölçümle düzeltilmiş tahmin')]])
         a,b=st.columns(2); a.metric('Bu adımda ham hata',f'{raw[i]:.3f} m'); b.metric('Bu adımda Kalman hatası',f'{filtered[i]:.3f} m')
@@ -572,6 +593,7 @@ def fuzzy_live(e,k):
         if i<len(rows):
             a,d,speed=rows[i]; dr,dc=e.actions[a]; ax.plot([c,c+dc*d],[r,r+dr*d],color='darkorange',lw=3,ls='--',label=f'Lidar {d:.2f} m'); ax.set_title(f'Adım {i+1}: {speed:.3f} m/s')
         else: ax.set_title('Hedefe ulaşıldı')
+        draw_lidar(ax,e,exclude=rows[i][0] if i<len(rows) else None)
         ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.3); ax.legend(loc='upper center',bbox_to_anchor=(.5,-.08),fontsize=8); fig.tight_layout(); st.pyplot(fig); plt.close(fig)
         if i==len(rows): st.success('Hedefe ulaşıldı.'); return
         a,d,speed=rows[i]; w=memberships(d); c1,c2,c3=st.columns(3); c1.metric('Lidar mesafesi',f'{d:.2f} m'); c2.metric('Uygulanan hız',f'{speed:.3f} m/s'); c3.metric('1 m hareket süresi',f'{1/speed:.2f} s' if speed else 'Durdu')
@@ -691,7 +713,7 @@ def adaptation_demo(e,k):
         old,new,results=data; labels=['İlk eğitim sonrası','Yeni duvar — eski Q','Yeni duvar — yeniden eğitim']; choice=st.radio('Aşama',labels,key=k+'adapt_choice'); j=labels.index(choice); path,collisions,success=results[j]; w=copy.deepcopy(old if j==0 else new)
         i=st.slider('Hareket denemesi',0,len(path)-1,0,key=k+'adapt_step'+str(j)); play=st.button('Aşamayı oynat',key=k+'adapt_play'); slot=st.empty(); info=st.empty()
         for t in (range(len(path)) if play else [i]):
-            w.position=path[t]; plot_world(w,path[:t+1],slot=slot); info.write(f'Deneme {t}/{len(path)-1} | Konum {w.position}');
+            w.position=path[t]; plot_world(w,path[:t+1],rays=True,slot=slot); info.write(f'Deneme {t}/{len(path)-1} | Konum {w.position}');
             if play: time.sleep(.04)
         st.write(f'Sonuç: {"Başarılı" if success else "Başarısız"}; {len(path)-1} deneme, {collisions} engel.')
         st.dataframe([{'Aşama':label,'Başarı':r[2],'Deneme':len(r[0])-1,'Engel':r[1]} for label,r in zip(labels,results)])
