@@ -432,7 +432,6 @@ def bayes_live(e,k):
     c1,c2=st.columns(2)
     sigma=c1.slider('Lidar hata düzeyi σ (m)',0.,1.,.2,key=k+'live_sigma')
     p=c2.slider('Önsel engel olasılığı',.01,.99,.30,key=k+'live_prior',help='Ölçüm gelmeden önce komşu hücrede engel olma tahmini.')
-    direction=st.selectbox('Lidar yönü',list(DIR_TR),format_func=lambda a:DIR_TR[a],key=k+'live_dir')
     # Calibration model: adjacent wall at .5 m, nearest open case at 1.5 m.
     def alarm_probability(distance):
         return float(distance<=1.) if sigma==0 else .5*(1+math.erf((1.-distance)/(sigma*math.sqrt(2))))
@@ -441,27 +440,34 @@ def bayes_live(e,k):
     st.caption('Bu oranlar ayrı ayar değildir: Gauss dağılımından hesaplanır. Kalibrasyon örneği engel için 0,5 m, açık komşu için en yakın olası engel 1,5 m kabul eder. Daha uzak açık hücrelerde yanlış uyarı olasılığı daha düşüktür.')
     path=route_positions(e)
     if not path: st.warning('Rota bulunamadı.'); return
-    rng=np.random.default_rng(42); errors=rng.normal(0,sigma,len(path)); rows=[]
+    directions=list(e.actions)
+    rng=np.random.default_rng(42); errors=rng.normal(0,sigma,(len(path),len(directions))); rows=[]
     for i,pos in enumerate(path):
-        e.position=pos; truth=VirtualLidar(e).read()[direction]; blocked=truth<=.5; raw=truth+errors[i]; alarm=bool(raw<=1.)
-        a,b=(d,f) if alarm else (1-d,1-f); den=p*a+(1-p)*b; post=p*a/den if den else None
-        rows.append({'Adım':i,'Konum':str(pos),'Gerçek mesafe':round(truth,3),'Ham ölçüm':round(raw,3),'Gerçek engel':bool(blocked),'Uyarı':alarm,'Sonuç':('Doğru uyarı' if blocked else 'Yanlış uyarı') if alarm else ('Kaçırılan engel' if blocked else 'Doğru açık'),'Posterior (%)':round(100*post,2) if post is not None else None})
+        e.position=pos; readings=VirtualLidar(e).read(); measurements=[]
+        for j,direction in enumerate(directions):
+            truth=readings[direction]; blocked=truth<=.5; raw=truth+errors[i,j]; alarm=bool(raw<=1.)
+            a,b=(d,f) if alarm else (1-d,1-f); den=p*a+(1-p)*b; post=p*a/den if den else None
+            measurements.append({'Yön':DIR_TR[direction],'Gerçek mesafe':round(truth,3),'Ham ölçüm':round(raw,3),'Gerçek engel':bool(blocked),'Uyarı':alarm,'Sonuç':('Doğru uyarı' if blocked else 'Yanlış uyarı') if alarm else ('Kaçırılan engel' if blocked else 'Doğru açık'),'Posterior (%)':round(100*post,2) if post is not None else None})
+        rows.append(measurements)
     def show(i,slot,info):
-        row=rows[i]; e.position=path[i]; r,c=e.position; dr,dc=e.actions[direction]; truth=VirtualLidar(e).read()[direction]; raw=truth+errors[i]
+        e.position=path[i]; r,c=e.position; readings=VirtualLidar(e).read()
         fig,ax=plt.subplots(figsize=(7,5)); ax.imshow((np.array(e.maze)==1).astype(int),cmap='Greys',vmin=0,vmax=1)
         ax.plot([v[1] for v in path[:i+1]],[v[0] for v in path[:i+1]],color='royalblue',lw=2,alpha=.5)
-        ax.plot([c,c+dc*truth],[r,r+dr*truth],color='green',lw=4,label='Gerçek mesafe')
-        ax.plot([c,c+dc*max(0,raw)],[r,r+dr*max(0,raw)],color='darkorange',lw=2,ls='--',marker='.',label='Ham Lidar ölçümü')
-        draw_lidar(ax,e,exclude=direction)
+        for j,direction in enumerate(directions):
+            dr,dc=e.actions[direction]; truth=readings[direction]; raw=truth+errors[i,j]
+            ax.plot([c,c+dc*truth],[r,r+dr*truth],color='green',lw=4,label='Gerçek mesafe' if j==0 else None)
+            ax.plot([c,c+dc*max(0,raw)],[r,r+dr*max(0,raw)],color='darkorange',lw=2,ls='--',marker='.',label='Ham Lidar ölçümü' if j==0 else None)
         ax.scatter(c,r,c='royalblue',s=150,zorder=5); ax.scatter(e.goal[1],e.goal[0],c='green',marker='s',s=100)
         ax.set_xticks(range(e.cols)); ax.set_yticks(range(e.rows)); ax.set_xlim(-.5,e.cols-.5); ax.set_ylim(e.rows-.5,-.5)
         ax.set_xticks(np.arange(-.5,e.cols,1),minor=True); ax.set_yticks(np.arange(-.5,e.rows,1),minor=True); ax.grid(which='minor',alpha=.4)
-        ax.set_title(f"Adım {i} | {DIR_TR[direction]} | {row['Sonuç']}\nGerçek: {truth:.2f} m | Ham: {raw:.2f} m | Önsel: %{100*p:.1f} → Posterior: %{row['Posterior (%)'] if row['Posterior (%)'] is not None else 'tanımsız'}",fontsize=10,color='firebrick' if row['Sonuç'] in ('Yanlış uyarı','Kaçırılan engel') else 'darkgreen')
+        ax.set_title(f'Adım {i} | Dört yönlü Lidar',fontsize=10)
         ax.legend(loc='upper center',bbox_to_anchor=(.5,-.08),fontsize=9); fig.tight_layout(); slot.pyplot(fig); plt.close(fig)
         with info.container():
-            st.json(row,expanded=True)
-            st.write(f"Ham ölçüm {'≤' if row['Uyarı'] else '>'} 1 m: {'uyarı var' if row['Uyarı'] else 'uyarı yok'}. Bayes, bu kanıtla %{100*p:.1f} olan önsel tahmini %{row['Posterior (%)']} olarak günceller.")
-            if raw<0: st.caption('Negatif ham ölçüm fiziksel değildir; ışın çiziminde sıfıra kırpılır.')
+            st.caption(f'Adım {i} · Konum {path[i]} · Her yön için önsel %{100*p:.1f}')
+            st.dataframe(rows[i],use_container_width=True,hide_index=True)
+            with st.expander('JSON ölçüm ayrıntıları'):
+                st.json({'Adım':i,'Konum':str(path[i]),'Ölçümler':rows[i]},expanded=True)
+            st.caption('Her yönün uyarısı ve posterior olasılığı bağımsız hesaplanır. Ham ölçüm 1 m veya altındaysa uyarı oluşur. Negatif ölçüm yalnızca çizimde sıfıra kırpılır.')
     state_key=k+'bayes_player'
     if state_key not in st.session_state:
         st.session_state[state_key]={'index':0,'running':False,'next_at':0.}
@@ -488,8 +494,14 @@ def bayes_live(e,k):
         if state['index']==len(path)-1 and state['running']:
             state['running']=False
             if fragment is not None: st.rerun()
-        st.caption(f"Adım {state['index']} / {len(path)-1} — "+('Hareket ediyor' if state['running'] else 'Hedefe ulaştı' if state['index']==len(path)-1 else 'Duraklatıldı / hazır'))
-        show(state['index'],st.empty(),st.empty())
+        maze_col, info_col = st.columns([3, 2], gap='medium')
+        with maze_col:
+            st.caption(f"Adım {state['index']} / {len(path)-1} — "+('Hareket ediyor' if state['running'] else 'Hedefe ulaştı' if state['index']==len(path)-1 else 'Duraklatıldı / hazır'))
+            maze_slot = st.empty()
+        with info_col:
+            st.markdown('**Anlık sensör ve Bayes bilgileri**')
+            info_slot = st.empty()
+        show(state['index'], maze_slot, info_slot)
     if fragment is not None:
         fragment(run_every=interval if state['running'] else None)(player)()
     else:
