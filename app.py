@@ -39,7 +39,7 @@ def full_project():
         episodes=c1.number_input('Eğitim turu (episode)',100,10000,1000,100,key=k+'episodes',help='Her tur başlangıçtan hedefe ulaşma denemesidir; en fazla 200 hareket.')
     else:
         algorithm=c1.selectbox('Rota planlama algoritması',['A*','Dijkstra'],key=k+'planner',help='Bilinen haritadan rota hesaplanır; eğitim ve Q tablosu gerekmez.')
-        c1.caption('Harita değişirse rota yeniden hesaplanır. Eğitim yapılmaz.')
+        c1.caption('Mevcut haritadan rota hesaplanır. Eğitim yapılmaz.')
     sigma=c2.slider('Lidar gürültüsü σ (m)',0.,1.,.2,key=k+'sigma',help='Gauss ile mesafe ölçümüne eklenen hatanın standart sapması.')
     prior=c2.slider('Önsel engel olasılığı',.01,.99,.30,key=k+'prior',help='Sensör okunmadan önceki engel tahmini; her adımda aynı önsel kullanılır.')
     r=c3.slider('Konum ölçüm gürültüsü σ (m)',.1,2.,.5,key=k+'r',help='Yapay konum sensörünün hata düzeyi; Lidar mesafesinden ayrıdır.')
@@ -50,19 +50,11 @@ def full_project():
         e.reset(); s.update(running=False,next_at=0.,path=[],history=[],attempts=0,collisions=0,elapsed=0.,status='Hazır',x=np.array(e.start,dtype=float),P=np.ones(2),travel=[e.start])
     if 'travel' not in s or s.get('algorithm')!=algorithm:
         reset(); s['algorithm']=algorithm
-    a,b,c=st.columns(3)
+    a,c=st.columns(2)
     if learning and a.button('Q-Learning eğit / yeniden eğit',key=k+'train'):
         learner=st.session_state.get(k+'learner') or QLearning(e); learner.env=e
         with st.spinner('Q tablosu öğreniliyor…'): learner.train(int(episodes))
         st.session_state[k+'learner']=learner; reset(); s['status']='Eğitim tamamlandı'
-    if b.button('Yeni duvar ekle / kaldır',key=k+'wall'):
-        e.maze[2][3]=1-int(e.maze[2][3]); reset()
-        if learning:
-            s['status']='Harita değişti; varsa eski Q tablosu korundu.'
-        else:
-            planner=AStar(e) if algorithm=='A*' else Dijkstra(e)
-            s['path']=planner.find_path(e.start,e.goal)
-            s['status']='Harita değişti; rota yeniden hesaplandı.' if s['path'] else 'Harita değişti; geçerli rota bulunamadı.'
     if c.button('Öğrenilen rotayı göster' if learning else 'Rotayı hesapla',key=k+'plan',disabled=learning and st.session_state.get(k+'learner') is None):
         reset(); learner=st.session_state.get(k+'learner'); planner=learner if learning else AStar(e) if algorithm=='A*' else Dijkstra(e)
         s['path']=planner.find_path(e.start,e.goal) if planner else []
@@ -167,11 +159,14 @@ def manual(e,k):
 
 def route_demo(e,k,algorithm,size=1.):
     delay=st.slider('Animasyon gecikmesi',0.05,1.,0.2,key=k+'delay')
+    c1,c2=st.columns(2)
+    calc=c1.button('Rotayı hesapla',key=k+'calc',use_container_width=True)
+    run=c2.button('Robotu çalıştır',key=k+'run',use_container_width=True)
     slot=st.empty(); path=st.session_state.get(k+'path',[])
-    if st.button('Rotayı hesapla',key=k+'calc'):
+    if calc:
         path=algorithm.find_path(e.position,e.goal); st.session_state[k+'path']=path
         if not path: st.warning('Geçerli rota bulunamadı. Q-Learning için önce eğitim gerekir.')
-    if st.button('Robotu çalıştır',key=k+'run'):
+    if run:
         e.reset(); path=algorithm.find_path(e.start,e.goal); st.session_state[k+'path']=path
         for target in path[1:]:
             if not MazeAgent(e).move_to(target): break
@@ -186,11 +181,37 @@ REASONS = [('Matris ve ayrık hareket seçildi.', 'Duvar kontrolü ve dört yön
 FOLDERS = [('app.py', 'Streamlit ekranları, dersler ve deneyler'), ('environment.py', 'Matris, konum, duvar kontrolü ve hareket'), ('agent.py', 'Planlanan hücreye hareket komutu'), ('sensors.py / lidar.py', 'İkili engel ve mesafe algısı'), ('algorithms/dijkstra.py / astar.py', 'Haritadan rota planlama'), ('algorithms/qlearning.py', 'Ödül ile politika öğrenme'), ('noise.py / kalman.py / fuzzy.py', 'Bağımsız belirsizlik, kestirim ve hız deneyleri'), ('benchmark.py', 'Performans ve yeni engel deneyleri'), ('main.py / .venv', 'Terminal testi / Python sanal ortamı')]
 
 def introduction():
-    st.header('Giriş — Proje ve klasör yapısı')
-    st.write('Amaç: labirentte harita tabanlı rota planlama ile deneyimden öğrenmeyi karşılaştırmak.')
-    st.table([{'Dosya / klasör': f, 'Projede görevi': d} for f,d in FOLDERS])
-    st.markdown('**Ana akış:** ortam → karar (Dijkstra / A* / Q-Learning) → hareket → ortam. Sanal sensörler çevreyi gösterir; planlayıcılar haritayı, Q-Learning konumu ve ödülü kullanır.')
-    st.caption('Gauss, Bayes, Kalman ve bulanık mantık ayrı deneylerdir; ana navigasyona entegre değildir.')
+    st.header('Kendi Kendine Öğrenen Otonom Labirent Ajanı')
+    st.markdown('**Projenin amacı:** Manuel hareket eden bir yazılım robotuna aşamalı olarak çevreyi algılama, rota planlama, deneyimden öğrenme, belirsizlik altında kestirim, hız kontrolü ve yeniden eğitimle değişen ortama uyum yetenekleri kazandırmak.')
+    st.write('Robotumuz fiziksel bir cihaz değil, iki boyutlu labirentte çalışan bir simülasyon ajanıdır. Dört yönde hareket eder; amacı duvarlara çarpmadan hedefe ulaşmaktır. Otonomluk, her hareket için kullanıcı komutu gerekmemesidir. Öğrenme ise deneyim sonucunda karar politikasının değişmesidir.')
+    st.subheader('Otonom ajanın temel çalışma döngüsü')
+    st.caption('Algılama → Karar verme → Eylem → Yeni durum → Tekrar algılama. Bunlar üç yasa değil, temel işlevsel aşamalardır.')
+    c1,c2,c3=st.columns(3)
+    with c1:
+        st.markdown('### 1. Algılama')
+        st.write('Robot çevresindeki engelleri ve uzaklıklarını ölçer. Gauss ölçüm hatasını modeller; Bayes engel olasılığını günceller; Kalman konumu kestirir.')
+        st.code('VirtualSensor.read()\nVirtualLidar.read()',language='python')
+    with c2:
+        st.markdown('### 2. Karar verme')
+        st.write('Dijkstra veya A* haritadan rota hesaplar. Q-Learning alternatif olarak deneyimden hareket politikası öğrenir. Sugeno veya Mamdani mesafeye göre hız hesaplar.')
+        st.code('find_path(...)\nnp.argmax(Q)\nsafe_speed(...)',language='python')
+    with c3:
+        st.markdown('### 3. Eylem')
+        st.write('Seçilen yönde hareket uygulanır. Ortam sınır ve duvar kontrolü yapar; geçerli hareket robotun konumunu değiştirir. Sonra döngü tekrar başlar.')
+        st.code('MazeAgent.move_to(...)\nMazeEnvironment.move(...)',language='python')
+    st.info('Örnek: Başlangıçta (0,0) konumundaki robot sağ tarafın açık olduğunu algılar. Seçilen karar yöntemi sağa gitmeyi belirlerse hareket uygulanır ve konum (0,1) olur. Bir sonraki adımda çevre yeniden değerlendirilir.')
+    st.subheader('Planlama ile öğrenme arasındaki fark')
+    st.table([{'Yöntem':'Dijkstra / A*','Karar kaynağı':'Bilinen harita ve hareket maliyeti','Eğitim':'Gerekmez'},{'Yöntem':'Q-Learning','Karar kaynağı':'Ödül ve cezalardan öğrenilen Q-Table','Eğitim':'Gerekir'}])
+    st.caption('İki karar yöntemi alternatif olarak çalışır; hibrit algoritma kullanılmaz. Otonom karar vermek için öğrenme zorunlu değildir.')
+    st.subheader('Robotun aşamalı gelişimi')
+    stages=[('01','Ortam ve hareket','Manuel hareket, sınır ve duvar kontrolü'),('02','Sanal sensör','Komşu engelleri hareketten önce algılama'),('03','Lidar','Engel mesafesini ölçme'),('04','Dijkstra','Otonom rota planlama'),('05','A*','Hedef odaklı rota planlama'),('06','Q-Learning','Deneyimden hareket politikası öğrenme'),('07','Gauss ve Bayes','Ölçüm hatası ve engel olasılığı'),('08','Kalman','Gürültülü ölçümden konum kestirimi'),('09','Sugeno ve Mamdani','Mesafeye göre hız kontrolü'),('10','Adaptasyon','Yeni engel sonrası eski politika ve yeniden eğitim')]
+    st.table([{'Hafta':h,'Yöntem':m,'Kazandırılan yetenek':y} for h,m,y in stages])
+    st.subheader('Tüm çalışan proje ve farklı testler')
+    st.write('Tüm Çalışan Proje sekmesinde tek labirent üzerinde rota veya öğrenilmiş politika, sensör ölçümleri, konum kestirimi ve hız kontrolü birlikte gösterilir. Farklı Testler sekmesinde labirent boyutu ve duvarlar değiştirilerek yöntemler sınanır.')
+    st.warning('Modelin sınırları: Bayes ve Kalman çıktıları izleme amaçlıdır, rota kararına geri beslenmez. Hız kontrolü ideal Lidar mesafesini kullanır ve simülasyonun hareket süresini belirler. Fiziksel motor, gerçek lazer ve otomatik yeniden eğitim modellenmez.')
+    st.subheader('Proje dosyaları ve görevleri')
+    folders=[(f, 'Ölçüm gürültüsü, konum kestirimi ve hız kontrolü' if f=='noise.py / kalman.py / fuzzy.py' else d) for f,d in FOLDERS]
+    st.table([{'Dosya / klasör':f,'Projede görevi':d} for f,d in folders])
 
 def week_intro(n):
     # Açıklamalar development içinde tek yerde sunulur.
@@ -712,35 +733,85 @@ def random_world(rows,cols,density,seed):
     return e
 
 def tests():
-    st.header('Farklı Testler — Dinamik Labirent'); k='test_'; e=world(k+'env')
-    rows=st.slider('Satır',5,15,5,key=k+'rows'); cols=st.slider('Sütun',5,15,5,key=k+'cols'); density=st.slider('Duvar olasılığı',0.,.8,.35,key=k+'density'); size=st.selectbox('Hücre / duvar kenarı (m)',[1.,2.,3.],key=k+'size')
-    if st.button('Rastgele labirent oluştur',key=k+'random'):
-        seed=random.randrange(2**32); e=random_world(rows,cols,density,seed); st.session_state[k+'env']=e; st.session_state[k+'seed']=seed; st.session_state.pop(k+'q',None); st.session_state[k+'path']=[]
-        for a in ['Dijkstra','A*','Q-Learning']: st.session_state[k+a+'path']=[]
-        st.session_state.pop(k+'r',None); st.session_state.pop(k+'c',None)
-    st.caption(f"Seed: {st.session_state.get(k+'seed','Orijinal')} | Alan: {e.rows*size:g} × {e.cols*size:g} m")
-    r=st.number_input('Duvar satırı',0,e.rows-1,0,key=k+'r'); c=st.number_input('Duvar sütunu',0,e.cols-1,0,key=k+'c')
-    if st.button('Duvar ekle / kaldır',key=k+'wall'):
-        if (r,c) in (e.start,e.goal): st.warning('Başlangıç ve hedef değiştirilemez.')
-        else:
-            e.maze[r][c]=0 if e.maze[r][c]==1 else 1; e.reset()
+    st.header('Farklı Testler — Dinamik Labirent')
+    st.caption('Farklı haritalarda rota planlama ve öğrenme yöntemlerini aynı koşullarda sınayın.')
+    k='test_'; e=world(k+'env')
+    with st.container(border=True):
+        st.subheader('1. Labirent ayarları')
+        c1,c2,c3,c4=st.columns(4)
+        rows=c1.slider('Satır',5,15,5,key=k+'rows')
+        cols=c2.slider('Sütun',5,15,5,key=k+'cols')
+        density=c3.slider('Duvar olasılığı',0.,.8,.35,key=k+'density',help='Korunan başlangıç-hedef yolu dışındaki hücrelerin duvar olma olasılığı.')
+        size=c4.selectbox('Hücre kenarı (m)',[1.,2.,3.],key=k+'size',help='Bir hareketin fiziksel mesafesi; rota maliyeti yine bir adımdır.')
+        if st.button('Rastgele labirent oluştur',key=k+'random',use_container_width=True):
+            seed=random.randrange(2**32); e=random_world(rows,cols,density,seed); st.session_state[k+'env']=e; st.session_state[k+'seed']=seed; st.session_state.pop(k+'q',None)
             for a in ['Dijkstra','A*','Q-Learning']: st.session_state[k+a+'path']=[]
-    name=st.radio('Algoritma',['Dijkstra','A*','Q-Learning'],horizontal=True,key=k+'alg'); q=st.session_state.get(k+'q')
-    ep=st.number_input('Eğitim episode',100,20000,2000,100,key=k+'ep')
-    if st.button('Q-Learning eğit / yeniden eğit',key=k+'train'):
-        if q is None: q=QLearning(e)
-        q.env=e; q.train(int(ep),max_steps=max(200,e.rows*e.cols*4)); st.session_state[k+'q']=q; st.session_state[k+'Q-Learningpath']=[]
-    alg={'Dijkstra':Dijkstra(e),'A*':AStar(e),'Q-Learning':q}[name]
-    if alg is None: plot_world(e,size=size,rays=True); st.info('Önce Q-Learning eğit.')
-    else: route_demo(e,k+name,alg,size)
-    st.write('Lidar (m):',VirtualLidar(e,cell_size=size).read()); st.caption('Duvar değişiminde eski Q tablosu korunur; yeni rastgele haritada sıfırlanır. Elle düzenleme hedefi erişilemez yapabilir.')
-    if st.button('Üç algoritmayı karşılaştır',key=k+'compare'):
-        results=[]
-        for label,a in [('Dijkstra',Dijkstra(e)),('A*',AStar(e)),('Q-Learning',q)]:
-            if a is None: continue
-            t=time.perf_counter(); p=a.find_path(e.start,e.goal); elapsed=(time.perf_counter()-t)*1000
-            results.append({'Algoritma':label,'Başarı':bool(p),'Adım':len(p)-1 if p else None,'Metre':(len(p)-1)*size if p else None,'ms':elapsed})
-        st.dataframe(results)
+            st.session_state.pop(k+'r',None); st.session_state.pop(k+'c',None); st.session_state.pop(k+'comparison',None)
+        st.caption(f"Seed: {st.session_state.get(k+'seed','Orijinal')} — Rastgele haritanın üretim anahtarı.")
+        with st.expander('Duvar ekle / kaldır'):
+            c1,c2=st.columns(2)
+            r=c1.number_input('Duvar satırı',0,e.rows-1,0,key=k+'r'); c=c2.number_input('Duvar sütunu',0,e.cols-1,0,key=k+'c')
+            if st.button('Duvar ekle / kaldır',key=k+'wall'):
+                if (r,c) in (e.start,e.goal): st.warning('Başlangıç ve hedef değiştirilemez.')
+                else:
+                    e.maze[r][c]=0 if e.maze[r][c]==1 else 1; e.reset()
+                    for a in ['Dijkstra','A*','Q-Learning']: st.session_state[k+a+'path']=[]
+                    st.session_state.pop(k+'comparison',None)
+            st.caption('Eski Q tablosu korunur. Elle duvar eklemek hedefi erişilemez yapabilir.')
+    c1,c2,c3=st.columns(3)
+    c1.metric('Harita',f'{e.rows} × {e.cols}')
+    c2.metric('Fiziksel alan',f'{e.rows*size:g} × {e.cols*size:g} m')
+    c3.metric('Duvar sayısı',sum(v==1 for row in e.maze for v in row))
+    with st.container(border=True):
+        st.subheader('2. Karar verme yöntemi')
+        mode=st.radio('Yöntem türü',['Yol planlama — Harita tabanlı','Pekiştirmeli öğrenme — Deneyim tabanlı'],key=k+'decision_mode')
+        if mode=='Yol planlama — Harita tabanlı':
+            name=st.radio('Yol planlama algoritması',['Dijkstra','A*'],horizontal=True,key=k+'planning_alg')
+        else:
+            name='Q-Learning'
+            st.markdown('**Pekiştirmeli öğrenme algoritması: Q-Learning**')
+        q=st.session_state.get(k+'q')
+        if name=='Q-Learning':
+            st.caption('Deneyim tabanlı öğrenme: ödül ve cezalarla Q tablosu güncellenir.')
+            ep=st.number_input('Eğitim turu (episode)',100,20000,2000,100,key=k+'ep',help='Her episode başlangıçtan hedefe ulaşma denemesidir. Hareket sınırı harita boyutuna göre belirlenir.')
+            if st.button('Q-Learning eğit / yeniden eğit',key=k+'train',type='primary',use_container_width=True):
+                if q is None: q=QLearning(e)
+                with st.spinner('Robot deneyimlerinden öğreniyor...'):
+                    q.env=e; q.train(int(ep),max_steps=max(200,e.rows*e.cols*4))
+                st.session_state[k+'q']=q; st.session_state[k+'Q-Learningpath']=[]; st.session_state.pop(k+'comparison',None)
+            if q is not None: st.success(f'Q tablosu hazır — toplam {len(q.history)} eğitim turu.')
+        else:
+            st.info('Harita tabanlı rota planlama — eğitim ve episode gerekmez. '+('Dijkstra biriken maliyeti kullanır.' if name=='Dijkstra' else 'A* biriken maliyeti ve hedefe kalan Manhattan tahminini kullanır.'))
+    left,right=st.columns([2,1])
+    with left:
+        st.subheader('3. Labirent ve robot')
+        alg={'Dijkstra':Dijkstra(e),'A*':AStar(e),'Q-Learning':q}[name]
+        if alg is None: plot_world(e,size=size,rays=True); st.info('Önce Q-Learning eğit.')
+        else: route_demo(e,k+name,alg,size)
+    with right:
+        st.subheader('Anlık durum')
+        st.metric('Robot konumu',str(e.position))
+        st.metric('Hedef',str(e.goal))
+        st.markdown('**Lidar mesafeleri**')
+        st.caption('Robot merkezinden dört yöndeki ilk duvar veya sınıra kadar ölçülen uzaklık.')
+        labels={'up':'Yukarı','down':'Aşağı','left':'Sol','right':'Sağ'}
+        for direction,distance in VirtualLidar(e,cell_size=size).read().items():
+            st.write(f'{labels.get(direction,direction)}: **{distance:g} m**')
+        st.caption('Mavi kesikli çizgi: rota · Kırmızı kesikli çizgi: Lidar · Yeşil kare: hedef.')
+    with st.container(border=True):
+        st.subheader('4. Algoritmaları karşılaştır')
+        st.caption('Aynı haritada rota başarısı, adım, mesafe ve tek rota hesaplama süresi karşılaştırılır. Eğitim süresi dahil değildir.')
+        if st.button('Üç algoritmayı karşılaştır',key=k+'compare',use_container_width=True):
+            results=[]
+            for label,a in [('Dijkstra',Dijkstra(e)),('A*',AStar(e)),('Q-Learning',q)]:
+                if a is None:
+                    results.append({'Algoritma':label,'Başarı':'Eğitim gerekli','Adım':None,'Metre':None,'ms':None}); continue
+                t=time.perf_counter(); p=a.find_path(e.start,e.goal); elapsed=(time.perf_counter()-t)*1000
+                results.append({'Algoritma':label,'Başarı':'Başarılı' if p else 'Rota yok','Adım':len(p)-1 if p else None,'Metre':(len(p)-1)*size if p else None,'ms':round(elapsed,3)})
+            st.session_state[k+'comparison']=(size,results)
+        comparison=st.session_state.get(k+'comparison')
+        if comparison and comparison[0]==size: st.dataframe(comparison[1],use_container_width=True,hide_index=True)
+        elif comparison: st.caption('Hücre boyutu değişti. Karşılaştırmayı yeniden çalıştırın.')
 
 st.title('Kendi Kendine Öğrenen Otonom Labirent Ajanı')
 
