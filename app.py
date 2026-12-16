@@ -915,14 +915,15 @@ def academic_report_pdf(parts, figures=None):
             fig = plt.figure(figsize=(8.27, 11.69), facecolor='white')
             col = 0; y = .94
             if first:
-                fig.text(.5,.955,parts[0][2:],ha='center',va='top',fontsize=17,fontfamily='DejaVu Serif',wrap=True)
-                fig.text(.5,.915,parts[1],ha='center',fontsize=10,fontfamily='DejaVu Serif')
-                y=.875
+                fig.text(.5,.955,'\n'.join(textwrap.wrap(parts[0][2:],width=66)),ha='center',va='top',fontsize=16,fontfamily='DejaVu Serif',linespacing=1.15)
+                for i, author_line in enumerate(parts[1].splitlines()):
+                    fig.text(.5,.875-i*.019,author_line,ha='center',va='top',fontsize=11 if i==0 else 9,fontfamily='DejaVu Serif')
+                y=.765
             fig.text(.5,.035,str(page),ha='center',fontsize=8)
         def ensure(height):
             nonlocal col,y
             if y-height < .065:
-                if col==0: col=1; y=.875 if page==1 else .94
+                if col==0: col=1; y=.765 if page==1 else .94
                 else: new_page()
         def line(text, size=9, bold=False, gap=.015):
             nonlocal y
@@ -1018,8 +1019,8 @@ def report_figures():
 
 def project_report():
     st.header('Proje Sunumu ve Akademik Rapor')
-    st.title('Kendi Kendine Öğrenen Otonom Labirent Ajanı')
-    st.caption('Otonom Zeki Sistemler • Yüksek lisans proje çalışması • Mansur Emin Kaya')
+    st.title('Kendi Kendine Öğrenen Otonom Labirent Ajanı: Yol Planlama, Pekiştirmeli Öğrenme, Olasılıksal Algılama ve Bulanık Mantık')
+    st.markdown('**Mansur Emin Kaya**  \nYapay Zeka ve Veri Mühendisliği Anabilim Dalı, Fen Bilimleri Enstitüsü  \nKaradeniz Teknik Üniversitesi, Trabzon, Türkiye  \nÖğrenci No: 460936 · Otonom Zeki Sistemler  \nDers Sorumlusu: Dr. Öğr. Üyesi Ercüment Öztürk')
     sections = [
         ('Özet', '''Bu çalışmada iki boyutlu ayrık bir labirent ortamında algılama, karar verme, hareket, pekiştirmeli öğrenme ve hız kontrolü yeteneklerine sahip bir yazılım ajanı geliştirilmiştir. Dijkstra ve A* ile harita tabanlı planlama, Q-Learning ile deneyim tabanlı öğrenme incelenmiştir. Gauss ve Bayes ile sensör belirsizliği, Kalman filtresi ile konum kestirimi, Sugeno ve Mamdani ile mesafeye bağlı hız kontrolü modellenmiştir. Değişen ortamda eski politikanın başarısı ve yeniden eğitimin etkisi ayrı bir deneyle değerlendirilir.'''),
         ('I. Giriş', '''Temel problem, başlangıç konumundaki ajanın engellere çarpmadan hedefe ulaşmasıdır. Amaç yalnızca bir rota bulmak değil, hazır haritadan planlama ile ödül ve cezalardan öğrenme arasındaki farkı ortaya koymaktır. Çalışma fiziksel robot değil, Python ve Streamlit tabanlı bir simülasyondur. Dört yönlü hareket, bilinen hücre haritası ve sanal sensörler kullanılır. Olasılıksal algılama yaklaşımının kuramsal temeli [1] ile ilişkilidir.'''),
@@ -1051,7 +1052,7 @@ Değişen ortamda uyum, mevcut Q tablosunun yeni engel karşısında sınanması
         results.append({'Yöntem':name,'Adım':len(path)-1 if path else None,'İncelenen düğüm':alg.visited_count,'Başarı':'Evet' if path else 'Hayır'})
     adaptation=report_adaptation()
     figures=report_figures()
-    report_parts=['# Kendi Kendine Öğrenen Otonom Labirent Ajanı','Mansur Emin Kaya — Otonom Zeki Sistemler']
+    report_parts=['# Kendi Kendine Öğrenen Otonom Labirent Ajanı: Yol Planlama, Pekiştirmeli Öğrenme, Olasılıksal Algılama ve Bulanık Mantık', 'Mansur Emin Kaya\nYapay Zeka ve Veri Mühendisliği Anabilim Dalı, Fen Bilimleri Enstitüsü\nKaradeniz Teknik Üniversitesi, Trabzon, Türkiye\nÖğrenci No: 460936 · Otonom Zeki Sistemler\nDers Sorumlusu: Dr. Öğr. Üyesi Ercüment Öztürk']
     for heading,body in sections:
         st.subheader(heading); st.markdown(body)
         report_parts.extend(['## '+heading,body])
